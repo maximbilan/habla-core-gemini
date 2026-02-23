@@ -1,0 +1,110 @@
+"""Environment configuration for habla-core-gemini."""
+
+from __future__ import annotations
+
+import os
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+SERVICE_NAME = "habla-core-gemini"
+
+SERVER_HOST = os.getenv("HOST", "0.0.0.0")
+SERVER_PORT = _env_int("PORT", 8080)
+PUBLIC_URL = os.getenv("PUBLIC_URL", "")
+
+# Twilio (required for full Agent Mode PSTN calling)
+TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "")
+TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")
+TWILIO_FROM_NUMBER = os.getenv("TWILIO_FROM_NUMBER", "")
+TWILIO_API_SID = os.getenv("TWILIO_API_SID", "")
+TWILIO_API_SECRET = os.getenv("TWILIO_API_SECRET", "")
+
+# iOS request authentication
+HABLA_SECRET = os.getenv("HABLA_SECRET", "")
+HABLA_APP_BUNDLE_ID = os.getenv("HABLA_APP_BUNDLE_ID", "com.maximbilan.habla-ios")
+
+# Gemini authentication and model
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
+GOOGLE_GENAI_USE_VERTEXAI = _env_bool("GOOGLE_GENAI_USE_VERTEXAI", False)
+GOOGLE_CLOUD_PROJECT = os.getenv("GOOGLE_CLOUD_PROJECT", "")
+GOOGLE_CLOUD_LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+
+GEMINI_MODEL = os.getenv(
+    "GEMINI_MODEL",
+    "gemini-2.5-flash-native-audio-preview-12-2025",
+)
+GEMINI_VOICE_NAME = os.getenv("GEMINI_VOICE_NAME", "Aoede")
+AGENT_TEXT_MODEL = os.getenv("AGENT_TEXT_MODEL", "gemini-2.5-flash")
+
+# Protocol/audio defaults
+DEFAULT_SOURCE_LANGUAGE = os.getenv("DEFAULT_SOURCE_LANGUAGE", "en-US")
+DEFAULT_TARGET_LANGUAGE = os.getenv("DEFAULT_TARGET_LANGUAGE", "es-US")
+IOS_AUDIO_SAMPLE_RATE = _env_int("IOS_AUDIO_SAMPLE_RATE", 16000)
+GEMINI_AUDIO_SAMPLE_RATE = _env_int("GEMINI_AUDIO_SAMPLE_RATE", 24000)
+
+# Runtime resilience settings
+MAX_GEMINI_RECONNECT_ATTEMPTS = _env_int("MAX_GEMINI_RECONNECT_ATTEMPTS", 20)
+GEMINI_RECONNECT_BACKOFF_SECONDS = _env_float("GEMINI_RECONNECT_BACKOFF_SECONDS", 0.75)
+AUDIO_QUEUE_MAX_CHUNKS = _env_int("AUDIO_QUEUE_MAX_CHUNKS", 120)
+ENABLE_TEXT_EVENTS = _env_bool("ENABLE_TEXT_EVENTS", True)
+AGENT_AUTO_END_DELAY_SECONDS = _env_float("AGENT_AUTO_END_DELAY_SECONDS", 2.7)
+AGENT_TRANSCRIPT_DEDUPE_SECONDS = _env_float("AGENT_TRANSCRIPT_DEDUPE_SECONDS", 20.0)
+
+
+def using_vertex_ai() -> bool:
+    return GOOGLE_GENAI_USE_VERTEXAI
+
+
+def validate_runtime_configuration() -> None:
+    """Raise ValueError if required credentials are missing."""
+    if using_vertex_ai():
+        if not GOOGLE_CLOUD_PROJECT:
+            raise ValueError("GOOGLE_CLOUD_PROJECT is required when GOOGLE_GENAI_USE_VERTEXAI=TRUE")
+        if not GOOGLE_CLOUD_LOCATION:
+            raise ValueError("GOOGLE_CLOUD_LOCATION is required when GOOGLE_GENAI_USE_VERTEXAI=TRUE")
+        return
+
+    if not GOOGLE_API_KEY:
+        raise ValueError("GOOGLE_API_KEY is required when GOOGLE_GENAI_USE_VERTEXAI=FALSE")
+
+
+def twilio_enabled() -> bool:
+    return bool(TWILIO_ACCOUNT_SID and (TWILIO_AUTH_TOKEN or (TWILIO_API_SID and TWILIO_API_SECRET)))
+
+
+def validate_twilio_configuration() -> None:
+    if not twilio_enabled():
+        raise ValueError(
+            "Twilio is not configured. Set TWILIO_ACCOUNT_SID plus TWILIO_AUTH_TOKEN "
+            "(or TWILIO_API_SID/TWILIO_API_SECRET), and TWILIO_FROM_NUMBER."
+        )
+    if not TWILIO_FROM_NUMBER:
+        raise ValueError("TWILIO_FROM_NUMBER is required for agent outbound calls")
+    if not PUBLIC_URL:
+        raise ValueError("PUBLIC_URL is required for Twilio webhook/media stream callbacks")

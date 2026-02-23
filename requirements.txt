@@ -1,0 +1,5 @@
+fastapi>=0.116.0,<1.0
+uvicorn[standard]>=0.35.0,<1.0
+google-genai>=1.42.0,<2.0
+audioop-lts>=0.2.2,<1.0
+twilio>=9.8.0,<10.0

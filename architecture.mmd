@@ -1,0 +1,4 @@
+flowchart LR
+    A[iOS App\nPCM16 mono 16 kHz] <--> B[Cloud Run\nhabla-core-gemini\nFastAPI + WebSocket Bridge]
+    B <--> C[Gemini Live API\nNative audio-in/audio-out]
+    B --> D[Call/session state\nIn-memory lifecycle]
