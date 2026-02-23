@@ -1,0 +1,380 @@
+"""Gemini Live session wrapper for Agent Mode (Twilio <-> Gemini audio plus instructions)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import Awaitable, Callable
+
+from app.config import (
+    GEMINI_MODEL,
+    GEMINI_RECONNECT_BACKOFF_SECONDS,
+    GEMINI_VOICE_NAME,
+    GOOGLE_API_KEY,
+    GOOGLE_CLOUD_LOCATION,
+    GOOGLE_CLOUD_PROJECT,
+    IOS_AUDIO_SAMPLE_RATE,
+    MAX_GEMINI_RECONNECT_ATTEMPTS,
+    using_vertex_ai,
+    validate_runtime_configuration,
+)
+
+try:
+    from google import genai
+    from google.genai import types as genai_types
+except ImportError as exc:  # pragma: no cover
+    raise RuntimeError("google-genai is required") from exc
+
+logger = logging.getLogger(__name__)
+
+_INPUT_KIND_AUDIO = "audio"
+_INPUT_KIND_INSTRUCTION = "instruction"
+_INPUT_KIND_STOP = "stop"
+
+
+class _ReconnectSession(Exception):
+    pass
+
+
+@dataclass(slots=True)
+class _InputItem:
+    kind: str
+    payload: bytes | str | None = None
+
+
+class AgentGeminiSession:
+    def __init__(
+        self,
+        *,
+        session_id: str,
+        system_prompt: str,
+        target_language_code: str,
+        on_audio_output: Callable[[bytes], Awaitable[None]],
+        on_transcript: Callable[[str, str, bool], Awaitable[None]],
+        on_agent_status: Callable[[str], Awaitable[None]],
+        on_interrupted: Callable[[], Awaitable[None]],
+        on_session_error: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
+        validate_runtime_configuration()
+
+        self.session_id = session_id
+        self.system_prompt = system_prompt
+        self.target_language_code = target_language_code
+
+        self._on_audio_output = on_audio_output
+        self._on_transcript = on_transcript
+        self._on_agent_status = on_agent_status
+        self._on_interrupted = on_interrupted
+        self._on_session_error = on_session_error
+
+        self._input_queue: asyncio.Queue[_InputItem] = asyncio.Queue(maxsize=256)
+        self._runner_task: asyncio.Task[None] | None = None
+        self._stop_requested = False
+        self._last_status = ""
+
+        if using_vertex_ai():
+            self._client = genai.Client(
+                vertexai=True,
+                project=GOOGLE_CLOUD_PROJECT,
+                location=GOOGLE_CLOUD_LOCATION,
+            )
+        else:
+            self._client = genai.Client(api_key=GOOGLE_API_KEY)
+
+    @property
+    def is_active(self) -> bool:
+        return self._runner_task is not None and not self._runner_task.done()
+
+    async def start(self) -> None:
+        if self._runner_task is not None:
+            return
+        self._runner_task = asyncio.create_task(self._run_forever())
+
+    async def stop(self) -> None:
+        self._stop_requested = True
+        self._enqueue_sentinel()
+
+        if self._runner_task:
+            self._runner_task.cancel()
+            try:
+                await self._runner_task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                self._runner_task = None
+
+    async def send_audio(self, audio_chunk: bytes) -> None:
+        if self._stop_requested:
+            return
+        self._enqueue_item(_InputItem(kind=_INPUT_KIND_AUDIO, payload=audio_chunk))
+
+    async def inject_instruction(self, text: str) -> None:
+        instruction = (text or "").strip()
+        if not instruction or self._stop_requested:
+            return
+        self._enqueue_item(_InputItem(kind=_INPUT_KIND_INSTRUCTION, payload=instruction))
+
+    async def _run_forever(self) -> None:
+        reconnect_attempts = 0
+
+        while not self._stop_requested:
+            try:
+                await self._run_single_session()
+                if self._stop_requested:
+                    break
+                raise _ReconnectSession("session exited")
+            except asyncio.CancelledError:
+                break
+            except _ReconnectSession as exc:
+                if self._stop_requested:
+                    break
+
+                reconnect_attempts += 1
+                if reconnect_attempts > MAX_GEMINI_RECONNECT_ATTEMPTS:
+                    logger.error(
+                        "[%s] agent Gemini reconnect limit reached (%d)",
+                        self.session_id,
+                        MAX_GEMINI_RECONNECT_ATTEMPTS,
+                    )
+                    await self._emit_session_error(
+                        f"Gemini reconnect limit reached ({MAX_GEMINI_RECONNECT_ATTEMPTS})"
+                    )
+                    break
+
+                logger.warning(
+                    "[%s] reconnecting Gemini session (%d/%d): %s",
+                    self.session_id,
+                    reconnect_attempts,
+                    MAX_GEMINI_RECONNECT_ATTEMPTS,
+                    exc,
+                )
+                await self._emit_status("thinking")
+                await asyncio.sleep(GEMINI_RECONNECT_BACKOFF_SECONDS * reconnect_attempts)
+            except Exception:
+                logger.exception("[%s] agent Gemini session crashed", self.session_id)
+                await self._emit_session_error("Gemini session crashed")
+                break
+
+    async def _run_single_session(self) -> None:
+        config = {
+            "response_modalities": ["AUDIO"],
+            "system_instruction": self.system_prompt,
+            "speech_config": {
+                "language_code": self.target_language_code,
+                "voice_config": {
+                    "prebuilt_voice_config": {
+                        "voice_name": GEMINI_VOICE_NAME,
+                    }
+                },
+            },
+            "input_audio_transcription": {},
+            "output_audio_transcription": {},
+        }
+
+        async with self._client.aio.live.connect(model=GEMINI_MODEL, config=config) as session:
+            sender_task = asyncio.create_task(self._sender_loop(session))
+            receiver_task = asyncio.create_task(self._receiver_loop(session))
+
+            done, pending = await asyncio.wait(
+                {sender_task, receiver_task},
+                return_when=asyncio.FIRST_EXCEPTION,
+            )
+
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+
+            for task in done:
+                exc = task.exception()
+                if exc:
+                    raise exc
+
+            if not self._stop_requested:
+                raise _ReconnectSession("session ended")
+
+    async def _sender_loop(self, session) -> None:
+        while not self._stop_requested:
+            item = await self._input_queue.get()
+
+            if item.kind == _INPUT_KIND_STOP:
+                return
+
+            if item.kind == _INPUT_KIND_AUDIO:
+                payload = item.payload
+                if not isinstance(payload, (bytes, bytearray)) or not payload:
+                    continue
+                await session.send_realtime_input(
+                    audio=genai_types.Blob(
+                        data=bytes(payload),
+                        mime_type=f"audio/pcm;rate={IOS_AUDIO_SAMPLE_RATE}",
+                    )
+                )
+                continue
+
+            if item.kind == _INPUT_KIND_INSTRUCTION:
+                payload = item.payload
+                if not isinstance(payload, str) or not payload.strip():
+                    continue
+                await self._send_instruction(session, payload.strip())
+
+    async def _receiver_loop(self, session) -> None:
+        async for message in session.receive():
+            audio_data = getattr(message, "data", None)
+            if audio_data:
+                await self._emit_status("speaking")
+                await self._on_audio_output(audio_data)
+
+            server_content = getattr(message, "server_content", None)
+            if server_content:
+                if getattr(server_content, "interrupted", False):
+                    await self._on_interrupted()
+                    await self._emit_status("listening")
+
+                await self._emit_transcription_from_obj(
+                    role="callee",
+                    tx_obj=getattr(server_content, "input_transcription", None),
+                )
+                await self._emit_transcription_from_obj(
+                    role="agent",
+                    tx_obj=getattr(server_content, "output_transcription", None),
+                )
+
+                if bool(getattr(server_content, "turn_complete", False)):
+                    await self._emit_status("listening")
+
+            # Some SDK variants expose transcriptions directly on the message object.
+            await self._emit_transcription_from_obj(
+                role="callee",
+                tx_obj=getattr(message, "input_transcription", None),
+            )
+            await self._emit_transcription_from_obj(
+                role="agent",
+                tx_obj=getattr(message, "output_transcription", None),
+            )
+
+            go_away = getattr(message, "go_away", None)
+            if go_away is not None:
+                raise _ReconnectSession("server requested go_away")
+
+        if not self._stop_requested:
+            raise _ReconnectSession("receive loop ended")
+
+    async def _emit_transcription_from_obj(self, *, role: str, tx_obj) -> None:
+        if tx_obj is None:
+            return
+
+        text = getattr(tx_obj, "text", None)
+        if not isinstance(text, str) or not text.strip():
+            return
+
+        is_final = self._is_transcription_final(tx_obj)
+
+        if role == "callee":
+            await self._emit_status("listening")
+        elif role == "agent" and is_final:
+            await self._emit_status("thinking")
+
+        await self._on_transcript(role, text.strip(), is_final)
+
+    def _is_transcription_final(self, tx_obj) -> bool:
+        for field in (
+            "is_final",
+            "finished",
+            "final",
+            "done",
+            "complete",
+        ):
+            value = getattr(tx_obj, field, None)
+            if isinstance(value, bool):
+                return value
+        return True
+
+    async def _send_instruction(self, session, instruction: str) -> None:
+        await self._emit_status("thinking")
+
+        typed_content = genai_types.Content(
+            role="user",
+            parts=[genai_types.Part(text=instruction)],
+        )
+        dict_content = {
+            "role": "user",
+            "parts": [{"text": instruction}],
+        }
+
+        async def _try_send(coro_factory) -> bool:
+            try:
+                await coro_factory()
+                return True
+            except TypeError:
+                return False
+            except AttributeError:
+                return False
+            except Exception as exc:
+                # Keep trying alternate SDK call shapes only for obvious signature/shape mismatches.
+                msg = str(exc).lower()
+                if any(
+                    token in msg
+                    for token in (
+                        "unexpected keyword",
+                        "missing required",
+                        "positional argument",
+                        "validation",
+                        "invalid type",
+                        "not supported",
+                    )
+                ):
+                    return False
+                raise
+
+        if hasattr(session, "send_client_content"):
+            if await _try_send(
+                lambda: session.send_client_content(turns=[typed_content], turn_complete=True)
+            ):
+                return
+            if await _try_send(
+                lambda: session.send_client_content(turns=typed_content, turn_complete=True)
+            ):
+                return
+            if await _try_send(
+                lambda: session.send_client_content(turns=[dict_content], turn_complete=True)
+            ):
+                return
+            if await _try_send(
+                lambda: session.send_client_content(turns=dict_content, turn_complete=True)
+            ):
+                return
+
+        if hasattr(session, "send"):
+            if await _try_send(lambda: session.send(input=instruction, end_of_turn=True)):
+                return
+            if await _try_send(lambda: session.send(instruction)):
+                return
+
+        raise RuntimeError("Gemini Live instruction API surface not available in current SDK version")
+
+    async def _emit_status(self, status: str) -> None:
+        if status == self._last_status:
+            return
+        self._last_status = status
+        await self._on_agent_status(status)
+
+    async def _emit_session_error(self, message: str) -> None:
+        if not self._on_session_error:
+            return
+        await self._on_session_error(message)
+
+    def _enqueue_item(self, item: _InputItem) -> None:
+        try:
+            self._input_queue.put_nowait(item)
+        except asyncio.QueueFull:
+            # Keep most recent control/audio messages for low latency.
+            try:
+                _ = self._input_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            self._input_queue.put_nowait(item)
+
+    def _enqueue_sentinel(self) -> None:
+        self._enqueue_item(_InputItem(kind=_INPUT_KIND_STOP))
