@@ -22,3 +22,11 @@ def test_repetition_detector_flags_near_duplicate_agent_turns() -> None:
     assert manager._is_repetitive_agent_turn(first) is False
     assert manager._is_repetitive_agent_turn(second) is True
 
+
+def test_auto_end_farewell_detection() -> None:
+    manager = object.__new__(AgentCallManager)
+
+    assert manager._should_auto_end_after_agent_turn("Muchas gracias por su ayuda. Adios.")
+    assert manager._should_auto_end_after_agent_turn("Thank you for your help. Goodbye.")
+    assert not manager._should_auto_end_after_agent_turn("Can you confirm the address, please?")
+    assert not manager._should_auto_end_after_agent_turn("Necesito confirmar un detalle mas.")
