@@ -451,18 +451,13 @@ class AgentCallManager:
             return False
 
         continuation_markers = (
-            "podria",
-            "puede ",
-            "pueden ",
-            "necesito ",
-            "falta",
             "confirm",
-            "cuando",
-            "donde",
-            "como ",
-            "cual",
-            "cuanto",
-            "help you",
+            "follow up",
+            "let me check",
+            "one moment",
+            "need to",
+            "i need",
+            "could you",
             "can you",
             "would you",
             "please",
@@ -471,33 +466,24 @@ class AgentCallManager:
             return False
 
         goodbye_markers = (
-            "adios",
-            "hasta luego",
-            "hasta pronto",
-            "me despido",
             "goodbye",
             "bye",
+            "bye bye",
+            "talk to you later",
             "have a good day",
             "have a great day",
-            "au revoir",
-            "arrivederci",
-            "tschuss",
-            "tchau",
+            "take care",
         )
         closing_markers = (
-            "eso es todo",
-            "con eso seria todo",
-            "no necesito nada mas",
-            "nada mas por ahora",
-            "quedamos asi",
-            "muchas gracias por su ayuda",
-            "gracias por su tiempo",
             "thank you for your help",
             "thanks for your help",
+            "thanks for your time",
             "that is all",
             "thats all",
             "no more questions",
             "nothing else",
+            "that should be everything",
+            "we are all set",
         )
 
         return any(marker in normalized for marker in goodbye_markers) or any(
