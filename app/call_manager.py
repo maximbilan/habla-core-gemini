@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Optional
 from fastapi import WebSocket
 
 if TYPE_CHECKING:
-    from app.gemini_client import GeminiLiveBridge
+    from app.translation_call_bridge import TranslationCallBridge
 
 
 class CallStatus(str, Enum):
@@ -31,7 +31,9 @@ class CallState:
     status: CallStatus = CallStatus.INITIATING
 
     ios_ws: Optional[WebSocket] = None
-    bridge: Optional["GeminiLiveBridge"] = None
+    twilio_ws: Optional[WebSocket] = None
+    twilio_stream_sid: str | None = None
+    bridge: Optional["TranslationCallBridge"] = None
 
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
@@ -105,11 +107,19 @@ class CallManager:
         state.ios_ws = ws
         state.updated_at = time.time()
 
-    def attach_bridge(self, call_sid: str, bridge: "GeminiLiveBridge") -> None:
+    def attach_bridge(self, call_sid: str, bridge: "TranslationCallBridge") -> None:
         state = self.get_call(call_sid)
         if not state:
             return
         state.bridge = bridge
+        state.updated_at = time.time()
+
+    def attach_twilio_websocket(self, call_sid: str, ws: WebSocket, stream_sid: str) -> None:
+        state = self.get_call(call_sid)
+        if not state:
+            return
+        state.twilio_ws = ws
+        state.twilio_stream_sid = stream_sid
         state.updated_at = time.time()
 
     async def cleanup_call(self, call_sid: str, *, status: CallStatus = CallStatus.COMPLETED) -> None:
@@ -133,11 +143,12 @@ class CallManager:
                 except Exception:
                     pass
 
-            if state.ios_ws:
-                try:
-                    await state.ios_ws.close()
-                except Exception:
-                    pass
+            for ws in (state.ios_ws, state.twilio_ws):
+                if ws:
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
 
             self._ended_calls[call_sid] = CallSnapshot(
                 call_sid=state.call_sid,

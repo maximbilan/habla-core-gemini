@@ -120,11 +120,27 @@ def validate_runtime_configuration() -> None:
 
 
 def twilio_enabled() -> bool:
-    return bool(TWILIO_ACCOUNT_SID and (TWILIO_AUTH_TOKEN or (TWILIO_API_SID and TWILIO_API_SECRET)))
+    has_valid_api_key_pair = bool(
+        TWILIO_API_SID
+        and TWILIO_API_SECRET
+        and TWILIO_API_SID.strip().upper().startswith("SK")
+    )
+    return bool(TWILIO_ACCOUNT_SID and (TWILIO_AUTH_TOKEN or has_valid_api_key_pair))
 
 
 def validate_twilio_client_configuration() -> None:
+    has_any_api_key_pair = bool(TWILIO_API_SID and TWILIO_API_SECRET)
+    has_valid_api_key_pair = bool(
+        TWILIO_API_SID
+        and TWILIO_API_SECRET
+        and TWILIO_API_SID.strip().upper().startswith("SK")
+    )
     if not twilio_enabled():
+        if has_any_api_key_pair and not has_valid_api_key_pair:
+            raise ValueError(
+                "Twilio API key auth is misconfigured: TWILIO_API_SID must start with 'SK' "
+                "when used with TWILIO_API_SECRET. Alternatively set TWILIO_AUTH_TOKEN."
+            )
         raise ValueError(
             "Twilio is not configured. Set TWILIO_ACCOUNT_SID plus TWILIO_AUTH_TOKEN "
             "(or TWILIO_API_SID/TWILIO_API_SECRET)."
@@ -134,6 +150,6 @@ def validate_twilio_client_configuration() -> None:
 def validate_twilio_configuration() -> None:
     validate_twilio_client_configuration()
     if not TWILIO_FROM_NUMBER:
-        raise ValueError("TWILIO_FROM_NUMBER is required for agent outbound calls")
+        raise ValueError("TWILIO_FROM_NUMBER is required for outbound calls")
     if not PUBLIC_URL:
         raise ValueError("PUBLIC_URL is required for Twilio webhook/media stream callbacks")

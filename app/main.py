@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import uuid
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -19,6 +18,7 @@ from app.config import (
     SERVER_PORT,
     SERVICE_NAME,
 )
+from app.translation_call_bridge import TranslationCallBridge
 from app.language_support import (
     default_translation_languages,
     resolve_supported_language,
@@ -41,9 +41,12 @@ from app.request_auth import (
     require_authorized_websocket,
 )
 from app.twilio_client import (
+    end_twilio_call,
     fetch_twilio_call_status,
     generate_agent_media_stream_twiml,
+    generate_translation_media_stream_twiml,
     initiate_agent_outbound_call,
+    initiate_translation_outbound_call,
 )
 from app.websocket_handler import handle_translation_websocket
 
@@ -98,7 +101,7 @@ async def _extract_twilio_call_sid(request: Request, fallback_call_sid: str) -> 
     return str(sid) if sid else fallback_call_sid
 
 
-def _should_process_agent_media_track(track: str | None) -> bool:
+def _should_process_twilio_media_track(track: str | None) -> bool:
     if not track:
         return True
     normalized = track.strip().lower()
@@ -145,14 +148,27 @@ async def create_call(req: CallRequest) -> CallResponse:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    call_sid = str(uuid.uuid4())
-    call_manager.create_call(
+    try:
+        call_sid, caller_id = initiate_translation_outbound_call(req.to, req.from_)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Failed to initiate outbound translation call: %s", exc)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    state = call_manager.create_call(
         call_sid=call_sid,
         to_number=req.to,
-        from_number=req.from_,
+        from_number=caller_id,
         source_language=source_language,
         target_language=target_language,
     )
+    state.bridge = TranslationCallBridge(
+        call_sid=call_sid,
+        source_language=source_language,
+        target_language=target_language,
+    )
+    call_manager.attach_bridge(call_sid, state.bridge)
 
     return CallResponse(call_sid=call_sid, status=CallStatus.INITIATING.value)
 
@@ -167,6 +183,7 @@ async def end_call(call_sid: str) -> EndCallResponse:
     if not snapshot:
         raise HTTPException(status_code=404, detail="Call not found")
 
+    end_twilio_call(call_sid)
     await call_manager.cleanup_call(call_sid, status=CallStatus.COMPLETED)
     return EndCallResponse(call_sid=call_sid, status=CallStatus.COMPLETED.value)
 
@@ -178,22 +195,97 @@ async def end_call(call_sid: str) -> EndCallResponse:
 )
 async def call_status(call_sid: str) -> CallStatusResponse:
     snapshot = call_manager.get_snapshot(call_sid)
-    if not snapshot:
+    if snapshot:
+        return CallStatusResponse(
+            call_sid=snapshot.call_sid,
+            status=snapshot.status,
+            to=snapshot.to_number,
+            from_=snapshot.from_number,
+            source_language=snapshot.source_language,
+            target_language=snapshot.target_language,
+        )
+
+    twilio_fallback = fetch_twilio_call_status(call_sid)
+    if twilio_fallback.get("status") == "unknown":
         raise HTTPException(status_code=404, detail="Call not found")
 
+    default_source, default_target = default_translation_languages()
     return CallStatusResponse(
-        call_sid=snapshot.call_sid,
-        status=snapshot.status,
-        to=snapshot.to_number,
-        from_=snapshot.from_number,
-        source_language=snapshot.source_language,
-        target_language=snapshot.target_language,
+        call_sid=call_sid,
+        status=twilio_fallback.get("status", "unknown"),
+        to=twilio_fallback.get("to", ""),
+        from_=twilio_fallback.get("from", ""),
+        source_language=default_source,
+        target_language=default_target,
     )
 
 
 @app.websocket("/ws/{call_sid}")
 async def ios_websocket(ws: WebSocket, call_sid: str) -> None:
     await handle_translation_websocket(ws, call_sid, call_manager)
+
+
+@app.post("/twilio/webhook/{call_sid}")
+async def twilio_webhook(call_sid: str, request: Request) -> Response:
+    twilio_call_sid = await _extract_twilio_call_sid(request, call_sid)
+    twiml = generate_translation_media_stream_twiml(twilio_call_sid)
+    return Response(content=twiml, media_type="application/xml")
+
+
+@app.websocket("/twilio/media-stream/{call_sid}")
+async def twilio_media_stream(ws: WebSocket, call_sid: str) -> None:
+    await ws.accept()
+
+    stream_call_sid = call_sid
+    state = call_manager.get_call(stream_call_sid)
+    status = CallStatus.COMPLETED
+
+    try:
+        while True:
+            data = json.loads(await ws.receive_text())
+            event_type = data.get("event")
+
+            if event_type == "start":
+                stream_call_sid = data.get("start", {}).get("callSid", call_sid)
+                state = call_manager.get_call(stream_call_sid) or state
+                if not state or not state.bridge:
+                    logger.error("[%s] No call state for translation Twilio stream", stream_call_sid)
+                    status = CallStatus.FAILED
+                    break
+
+                stream_sid = data.get("start", {}).get("streamSid", "")
+                call_manager.attach_twilio_websocket(stream_call_sid, ws, stream_sid)
+                call_manager.set_status(stream_call_sid, CallStatus.IN_PROGRESS)
+                await state.bridge.start_session_b(ws, stream_sid)
+                logger.info(
+                    "[%s] Translation Twilio stream started stream_sid=%s",
+                    stream_call_sid,
+                    stream_sid,
+                )
+
+            elif event_type == "media":
+                if not state or not state.bridge:
+                    continue
+
+                media = data.get("media", {})
+                track = media.get("track")
+                if not _should_process_twilio_media_track(track):
+                    continue
+
+                payload = media.get("payload")
+                if payload:
+                    await state.bridge.handle_twilio_media(payload)
+
+            elif event_type == "stop":
+                logger.info("[%s] Translation Twilio stream stopped", stream_call_sid)
+                break
+    except WebSocketDisconnect:
+        logger.info("[%s] Translation Twilio stream disconnected", stream_call_sid)
+    except Exception as exc:
+        status = CallStatus.FAILED
+        logger.error("[%s] Translation Twilio stream error: %s", stream_call_sid, exc)
+    finally:
+        await call_manager.cleanup_call(stream_call_sid, status=status)
 
 
 @app.post(
@@ -313,7 +405,7 @@ async def agent_twilio_media_stream(ws: WebSocket, call_sid: str) -> None:
 
             elif event_type == "media" and manager:
                 track = data.get("media", {}).get("track")
-                if not _should_process_agent_media_track(track):
+                if not _should_process_twilio_media_track(track):
                     continue
 
                 payload = data.get("media", {}).get("payload")

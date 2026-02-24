@@ -1,4 +1,4 @@
-"""Twilio helpers for Agent Mode call lifecycle and media stream TwiML."""
+"""Twilio helpers for outbound call lifecycle and media stream TwiML."""
 
 from __future__ import annotations
 
@@ -41,6 +41,19 @@ def _ws_base_url() -> str:
 
 def _agent_webhook_url(path_call_sid: str = "pending") -> str:
     return f"{PUBLIC_URL}/agent/twilio/webhook/{path_call_sid}"
+
+
+def _translation_webhook_url(path_call_sid: str = "pending") -> str:
+    return f"{PUBLIC_URL}/twilio/webhook/{path_call_sid}"
+
+
+def generate_translation_media_stream_twiml(call_sid: str) -> str:
+    response = VoiceResponse()
+    connect = Connect()
+    stream = Stream(url=f"{_ws_base_url()}/twilio/media-stream/{call_sid}")
+    connect.append(stream)
+    response.append(connect)
+    return str(response)
 
 
 def generate_agent_media_stream_twiml(call_sid: str) -> str:
@@ -93,6 +106,31 @@ def initiate_agent_outbound_call(to_number: str, from_number: str | None = None)
         raise HTTPException(status_code=500, detail=str(exc) or "Twilio call creation failed") from exc
 
     logger.info("Agent outbound call created: sid=%s to=%s", call.sid, to_number)
+    return call.sid, caller_id
+
+
+def initiate_translation_outbound_call(to_number: str, from_number: str | None = None) -> tuple[str, str]:
+    validate_twilio_configuration()
+    try:
+        client = get_twilio_client()
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    caller_id = _resolve_outbound_caller_id(client, from_number)
+
+    try:
+        call = client.calls.create(
+            to=to_number,
+            from_=caller_id,
+            url=_translation_webhook_url("pending"),
+            method="POST",
+        )
+    except TwilioRestException as exc:
+        detail = exc.msg or str(exc) or "Twilio call creation failed"
+        raise HTTPException(status_code=400, detail=detail) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc) or "Twilio call creation failed") from exc
+
+    logger.info("Translation outbound call created: sid=%s to=%s", call.sid, to_number)
     return call.sid, caller_id
 
 
