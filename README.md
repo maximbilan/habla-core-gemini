@@ -7,7 +7,7 @@ This service keeps the iOS translation-mode and agent-mode contracts while repla
 ## Hackathon Alignment
 
 - Category: **Live Agents**
-- Model: **Gemini Live native-audio** (`GEMINI_MODEL`)
+- Model: **Gemini Live native-audio** (`GEMINI_MODEL`, Vertex default `gemini-live-2.5-flash-native-audio`)
 - SDK: **google-genai Python SDK**
 - Cloud target: **Google Cloud Run**
 - Required UX behavior: **barge-in/interruption support**
@@ -119,7 +119,7 @@ curl http://localhost:8080/
 ./deploy.sh
 ```
 
-If `TWILIO_*`, `PUBLIC_URL`, or `HABLA_*` vars are exported in your shell, `deploy.sh` forwards them to Cloud Run.
+`deploy.sh` auto-loads variables from local `.env` (if present) and forwards runtime settings to Cloud Run, including `GEMINI_MODEL`.
 
 ### Option B: Cloud Build
 

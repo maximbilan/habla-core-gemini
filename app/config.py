@@ -57,7 +57,7 @@ GOOGLE_CLOUD_LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
 
 GEMINI_MODEL = os.getenv(
     "GEMINI_MODEL",
-    "gemini-2.5-flash-native-audio-preview-12-2025",
+    "",
 )
 GEMINI_VOICE_NAME = os.getenv("GEMINI_VOICE_NAME", "Aoede")
 AGENT_TEXT_MODEL = os.getenv("AGENT_TEXT_MODEL", "gemini-2.5-flash")
@@ -79,6 +79,31 @@ AGENT_TRANSCRIPT_DEDUPE_SECONDS = _env_float("AGENT_TRANSCRIPT_DEDUPE_SECONDS", 
 
 def using_vertex_ai() -> bool:
     return GOOGLE_GENAI_USE_VERTEXAI
+
+
+def resolve_gemini_live_model() -> str:
+    """Return a model id that matches the selected Gemini endpoint mode."""
+    configured = GEMINI_MODEL.strip()
+
+    if using_vertex_ai():
+        # Vertex Live currently expects gemini-live-* model names.
+        if not configured:
+            return "gemini-live-2.5-flash-native-audio"
+        if configured.startswith("projects/"):
+            return configured
+        if configured.startswith("gemini-live-"):
+            return configured
+        if configured.startswith("gemini-2.5-flash-native-audio-preview"):
+            return "gemini-live-2.5-flash-native-audio"
+        if configured == "gemini-2.5-flash-native-audio":
+            return "gemini-live-2.5-flash-native-audio"
+        return configured
+
+    if configured:
+        return configured
+
+    # AI Studio default.
+    return "gemini-2.5-flash-native-audio-preview-09-2025"
 
 
 def validate_runtime_configuration() -> None:

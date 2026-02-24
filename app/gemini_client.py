@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 from app.config import (
     AUDIO_QUEUE_MAX_CHUNKS,
-    GEMINI_MODEL,
     GEMINI_RECONNECT_BACKOFF_SECONDS,
     GEMINI_VOICE_NAME,
     GOOGLE_API_KEY,
@@ -16,6 +15,7 @@ from app.config import (
     GOOGLE_CLOUD_PROJECT,
     IOS_AUDIO_SAMPLE_RATE,
     MAX_GEMINI_RECONNECT_ATTEMPTS,
+    resolve_gemini_live_model,
     using_vertex_ai,
     validate_runtime_configuration,
 )
@@ -59,6 +59,7 @@ class GeminiLiveBridge:
         self.call_sid = call_sid
         self.source_language = source_language
         self.target_language = target_language
+        self._model = resolve_gemini_live_model()
 
         self._audio_queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=AUDIO_QUEUE_MAX_CHUNKS)
         self._event_queue: asyncio.Queue[GeminiEvent | None] = asyncio.Queue()
@@ -183,32 +184,36 @@ class GeminiLiveBridge:
             "output_audio_transcription": {},
         }
 
-        await self._emit_event(GeminiEvent(kind="status", detail="connecting"))
+        await self._emit_event(
+            GeminiEvent(kind="status", detail=f"connecting model={self._model}")
+        )
 
-        async with self._client.aio.live.connect(model=GEMINI_MODEL, config=config) as session:
+        logger.info("[%s] opening Gemini Live model %s", self.call_sid, self._model)
+        async with self._client.aio.live.connect(model=self._model, config=config) as session:
             await self._emit_event(GeminiEvent(kind="status", detail="connected"))
 
             sender_task = asyncio.create_task(self._sender_loop(session))
             receiver_task = asyncio.create_task(self._receiver_loop(session))
+            tasks = {sender_task, receiver_task}
 
-            done, pending = await asyncio.wait(
-                {sender_task, receiver_task},
-                return_when=asyncio.FIRST_EXCEPTION,
-            )
+            try:
+                done, _ = await asyncio.wait(
+                    tasks,
+                    return_when=asyncio.FIRST_EXCEPTION,
+                )
 
-            for task in pending:
-                task.cancel()
+                for task in done:
+                    exc = task.exception()
+                    if exc:
+                        raise exc
 
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-
-            for task in done:
-                exc = task.exception()
-                if exc:
-                    raise exc
-
-            if not self._stop_requested:
-                raise _ReconnectSession("Gemini session ended")
+                if not self._stop_requested:
+                    raise _ReconnectSession("Gemini session ended")
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _sender_loop(self, session) -> None:
         while not self._stop_requested:
@@ -224,39 +229,46 @@ class GeminiLiveBridge:
             )
 
     async def _receiver_loop(self, session) -> None:
-        async for message in session.receive():
-            audio_data = getattr(message, "data", None)
-            if audio_data:
-                await self._emit_event(
-                    GeminiEvent(kind="audio", audio=audio_data)
-                )
-
-            server_content = getattr(message, "server_content", None)
-            if server_content:
-                if getattr(server_content, "interrupted", False):
-                    await self._emit_event(GeminiEvent(kind="interrupted"))
-
-                input_tx = getattr(server_content, "input_transcription", None)
-                input_text = getattr(input_tx, "text", None) if input_tx else None
-                if input_text:
+        try:
+            async for message in session.receive():
+                audio_data = getattr(message, "data", None)
+                if audio_data:
                     await self._emit_event(
-                        GeminiEvent(kind="input_transcription", text=input_text)
+                        GeminiEvent(kind="audio", audio=audio_data)
                     )
 
-                output_tx = getattr(server_content, "output_transcription", None)
-                output_text = getattr(output_tx, "text", None) if output_tx else None
-                if output_text:
-                    await self._emit_event(
-                        GeminiEvent(kind="output_transcription", text=output_text)
-                    )
+                server_content = getattr(message, "server_content", None)
+                if server_content:
+                    if getattr(server_content, "interrupted", False):
+                        await self._emit_event(GeminiEvent(kind="interrupted"))
 
-            go_away = getattr(message, "go_away", None)
-            if go_away is not None:
-                detail = "go_away"
-                time_left = getattr(go_away, "time_left", None)
-                if time_left is not None:
-                    detail = f"go_away time_left={time_left}"
-                raise _ReconnectSession(detail)
+                    input_tx = getattr(server_content, "input_transcription", None)
+                    input_text = getattr(input_tx, "text", None) if input_tx else None
+                    if input_text:
+                        await self._emit_event(
+                            GeminiEvent(kind="input_transcription", text=input_text)
+                        )
+
+                    output_tx = getattr(server_content, "output_transcription", None)
+                    output_text = getattr(output_tx, "text", None) if output_tx else None
+                    if output_text:
+                        await self._emit_event(
+                            GeminiEvent(kind="output_transcription", text=output_text)
+                        )
+
+                go_away = getattr(message, "go_away", None)
+                if go_away is not None:
+                    detail = "go_away"
+                    time_left = getattr(go_away, "time_left", None)
+                    if time_left is not None:
+                        detail = f"go_away time_left={time_left}"
+                    raise _ReconnectSession(detail)
+        except Exception as exc:
+            if _is_graceful_api_close(exc):
+                if self._stop_requested:
+                    return
+                raise _ReconnectSession("Gemini receive stream closed (1000)") from exc
+            raise
 
         if not self._stop_requested:
             raise _ReconnectSession("Gemini receive stream closed")
@@ -281,3 +293,18 @@ class GeminiLiveBridge:
             except asyncio.QueueEmpty:
                 pass
             self._audio_queue.put_nowait(None)
+
+
+def _is_graceful_api_close(exc: Exception) -> bool:
+    api_error_cls = getattr(getattr(genai, "errors", None), "APIError", None)
+    if api_error_cls is None or not isinstance(exc, api_error_cls):
+        return False
+
+    for attr in ("status_code", "code"):
+        code = getattr(exc, attr, None)
+        if code is None:
+            continue
+        if str(code) == "1000":
+            return True
+
+    return str(exc).startswith("1000 ")

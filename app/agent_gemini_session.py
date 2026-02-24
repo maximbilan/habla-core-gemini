@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from app.config import (
-    GEMINI_MODEL,
     GEMINI_RECONNECT_BACKOFF_SECONDS,
     GEMINI_VOICE_NAME,
     GOOGLE_API_KEY,
@@ -16,6 +15,7 @@ from app.config import (
     GOOGLE_CLOUD_PROJECT,
     IOS_AUDIO_SAMPLE_RATE,
     MAX_GEMINI_RECONNECT_ATTEMPTS,
+    resolve_gemini_live_model,
     using_vertex_ai,
     validate_runtime_configuration,
 )
@@ -61,6 +61,7 @@ class AgentGeminiSession:
         self.session_id = session_id
         self.system_prompt = system_prompt
         self.target_language_code = target_language_code
+        self._model = resolve_gemini_live_model()
 
         self._on_audio_output = on_audio_output
         self._on_transcript = on_transcript
@@ -172,27 +173,30 @@ class AgentGeminiSession:
             "output_audio_transcription": {},
         }
 
-        async with self._client.aio.live.connect(model=GEMINI_MODEL, config=config) as session:
+        logger.info("[%s] opening Gemini Live model %s", self.session_id, self._model)
+        async with self._client.aio.live.connect(model=self._model, config=config) as session:
             sender_task = asyncio.create_task(self._sender_loop(session))
             receiver_task = asyncio.create_task(self._receiver_loop(session))
+            tasks = {sender_task, receiver_task}
 
-            done, pending = await asyncio.wait(
-                {sender_task, receiver_task},
-                return_when=asyncio.FIRST_EXCEPTION,
-            )
+            try:
+                done, _ = await asyncio.wait(
+                    tasks,
+                    return_when=asyncio.FIRST_EXCEPTION,
+                )
 
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+                for task in done:
+                    exc = task.exception()
+                    if exc:
+                        raise exc
 
-            for task in done:
-                exc = task.exception()
-                if exc:
-                    raise exc
-
-            if not self._stop_requested:
-                raise _ReconnectSession("session ended")
+                if not self._stop_requested:
+                    raise _ReconnectSession("session ended")
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _sender_loop(self, session) -> None:
         while not self._stop_requested:
@@ -220,43 +224,50 @@ class AgentGeminiSession:
                 await self._send_instruction(session, payload.strip())
 
     async def _receiver_loop(self, session) -> None:
-        async for message in session.receive():
-            audio_data = getattr(message, "data", None)
-            if audio_data:
-                await self._emit_status("speaking")
-                await self._on_audio_output(audio_data)
+        try:
+            async for message in session.receive():
+                audio_data = getattr(message, "data", None)
+                if audio_data:
+                    await self._emit_status("speaking")
+                    await self._on_audio_output(audio_data)
 
-            server_content = getattr(message, "server_content", None)
-            if server_content:
-                if getattr(server_content, "interrupted", False):
-                    await self._on_interrupted()
-                    await self._emit_status("listening")
+                server_content = getattr(message, "server_content", None)
+                if server_content:
+                    if getattr(server_content, "interrupted", False):
+                        await self._on_interrupted()
+                        await self._emit_status("listening")
 
+                    await self._emit_transcription_from_obj(
+                        role="callee",
+                        tx_obj=getattr(server_content, "input_transcription", None),
+                    )
+                    await self._emit_transcription_from_obj(
+                        role="agent",
+                        tx_obj=getattr(server_content, "output_transcription", None),
+                    )
+
+                    if bool(getattr(server_content, "turn_complete", False)):
+                        await self._emit_status("listening")
+
+                # Some SDK variants expose transcriptions directly on the message object.
                 await self._emit_transcription_from_obj(
                     role="callee",
-                    tx_obj=getattr(server_content, "input_transcription", None),
+                    tx_obj=getattr(message, "input_transcription", None),
                 )
                 await self._emit_transcription_from_obj(
                     role="agent",
-                    tx_obj=getattr(server_content, "output_transcription", None),
+                    tx_obj=getattr(message, "output_transcription", None),
                 )
 
-                if bool(getattr(server_content, "turn_complete", False)):
-                    await self._emit_status("listening")
-
-            # Some SDK variants expose transcriptions directly on the message object.
-            await self._emit_transcription_from_obj(
-                role="callee",
-                tx_obj=getattr(message, "input_transcription", None),
-            )
-            await self._emit_transcription_from_obj(
-                role="agent",
-                tx_obj=getattr(message, "output_transcription", None),
-            )
-
-            go_away = getattr(message, "go_away", None)
-            if go_away is not None:
-                raise _ReconnectSession("server requested go_away")
+                go_away = getattr(message, "go_away", None)
+                if go_away is not None:
+                    raise _ReconnectSession("server requested go_away")
+        except Exception as exc:
+            if _is_graceful_api_close(exc):
+                if self._stop_requested:
+                    return
+                raise _ReconnectSession("receive loop ended (1000)") from exc
+            raise
 
         if not self._stop_requested:
             raise _ReconnectSession("receive loop ended")
@@ -378,3 +389,18 @@ class AgentGeminiSession:
 
     def _enqueue_sentinel(self) -> None:
         self._enqueue_item(_InputItem(kind=_INPUT_KIND_STOP))
+
+
+def _is_graceful_api_close(exc: Exception) -> bool:
+    api_error_cls = getattr(getattr(genai, "errors", None), "APIError", None)
+    if api_error_cls is None or not isinstance(exc, api_error_cls):
+        return False
+
+    for attr in ("status_code", "code"):
+        code = getattr(exc, attr, None)
+        if code is None:
+            continue
+        if str(code) == "1000":
+            return True
+
+    return str(exc).startswith("1000 ")
