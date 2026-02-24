@@ -230,48 +230,57 @@ class GeminiLiveBridge:
 
     async def _receiver_loop(self, session) -> None:
         try:
-            async for message in session.receive():
-                audio_data = getattr(message, "data", None)
-                if audio_data:
-                    await self._emit_event(
-                        GeminiEvent(kind="audio", audio=audio_data)
-                    )
-
-                server_content = getattr(message, "server_content", None)
-                if server_content:
-                    if getattr(server_content, "interrupted", False):
-                        await self._emit_event(GeminiEvent(kind="interrupted"))
-
-                    input_tx = getattr(server_content, "input_transcription", None)
-                    input_text = getattr(input_tx, "text", None) if input_tx else None
-                    if input_text:
+            while not self._stop_requested:
+                saw_message = False
+                async for message in session.receive():
+                    saw_message = True
+                    audio_data = getattr(message, "data", None)
+                    if audio_data:
                         await self._emit_event(
-                            GeminiEvent(kind="input_transcription", text=input_text)
+                            GeminiEvent(kind="audio", audio=audio_data)
                         )
 
-                    output_tx = getattr(server_content, "output_transcription", None)
-                    output_text = getattr(output_tx, "text", None) if output_tx else None
-                    if output_text:
-                        await self._emit_event(
-                            GeminiEvent(kind="output_transcription", text=output_text)
-                        )
+                    server_content = getattr(message, "server_content", None)
+                    if server_content:
+                        if getattr(server_content, "interrupted", False):
+                            await self._emit_event(GeminiEvent(kind="interrupted"))
 
-                go_away = getattr(message, "go_away", None)
-                if go_away is not None:
-                    detail = "go_away"
-                    time_left = getattr(go_away, "time_left", None)
-                    if time_left is not None:
-                        detail = f"go_away time_left={time_left}"
-                    raise _ReconnectSession(detail)
+                        input_tx = getattr(server_content, "input_transcription", None)
+                        input_text = getattr(input_tx, "text", None) if input_tx else None
+                        if input_text:
+                            await self._emit_event(
+                                GeminiEvent(kind="input_transcription", text=input_text)
+                            )
+
+                        output_tx = getattr(server_content, "output_transcription", None)
+                        output_text = getattr(output_tx, "text", None) if output_tx else None
+                        if output_text:
+                            await self._emit_event(
+                                GeminiEvent(kind="output_transcription", text=output_text)
+                            )
+
+                    go_away = getattr(message, "go_away", None)
+                    if go_away is not None:
+                        detail = "go_away"
+                        time_left = getattr(go_away, "time_left", None)
+                        if time_left is not None:
+                            detail = f"go_away time_left={time_left}"
+                        raise _ReconnectSession(detail)
+
+                if self._stop_requested:
+                    return
+
+                # google-genai AsyncSession.receive() yields one model turn then exits.
+                if saw_message:
+                    continue
+
+                raise _ReconnectSession("Gemini receive stream closed")
         except Exception as exc:
             if _is_graceful_api_close(exc):
                 if self._stop_requested:
                     return
                 raise _ReconnectSession("Gemini receive stream closed (1000)") from exc
             raise
-
-        if not self._stop_requested:
-            raise _ReconnectSession("Gemini receive stream closed")
 
     async def _emit_event(self, event: GeminiEvent) -> None:
         if self._events_closed:

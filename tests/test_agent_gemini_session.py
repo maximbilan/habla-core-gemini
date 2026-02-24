@@ -77,3 +77,90 @@ def test_same_message_dual_transcription_surface_is_deduped() -> None:
     assert transcripts == [("agent", "Necesito confirmar una reserva", True)]
     assert statuses == ["thinking"]
 
+
+def test_partial_transcript_coalescing_keeps_richer_sentence() -> None:
+    session = object.__new__(AgentGeminiSession)
+
+    assert (
+        session._coalesce_partial_transcript(
+            previous="Si, es posible entregar dos botellas por semana en esa direccion",
+            incoming="possible?",
+        )
+        == "Si, es posible entregar dos botellas por semana en esa direccion"
+    )
+    assert (
+        session._coalesce_partial_transcript(
+            previous="Hola, llamo para confirmar",
+            incoming="Hola, llamo para confirmar la entrega",
+        )
+        == "Hola, llamo para confirmar la entrega"
+    )
+
+
+def test_receiver_loop_continues_across_turn_boundaries() -> None:
+    session = object.__new__(AgentGeminiSession)
+    session._stop_requested = False
+    session._pending_transcripts = {}
+    session._last_status = ""
+
+    audio_events: list[bytes] = []
+
+    async def _on_audio_output(audio: bytes) -> None:
+        audio_events.append(audio)
+        if len(audio_events) >= 2:
+            session._stop_requested = True
+
+    async def _on_transcript(role: str, text: str, is_final: bool) -> None:
+        return
+
+    async def _on_agent_status(status: str) -> None:
+        return
+
+    async def _on_interrupted() -> None:
+        return
+
+    session._on_audio_output = _on_audio_output
+    session._on_transcript = _on_transcript
+    session._on_agent_status = _on_agent_status
+    session._on_interrupted = _on_interrupted
+
+    class _FakeSession:
+        def __init__(self) -> None:
+            self._turn_index = 0
+            self._turns = [
+                [
+                    SimpleNamespace(
+                        data=b"turn-1",
+                        server_content=SimpleNamespace(turn_complete=True),
+                        go_away=None,
+                        input_transcription=None,
+                        output_transcription=None,
+                    )
+                ],
+                [
+                    SimpleNamespace(
+                        data=b"turn-2",
+                        server_content=SimpleNamespace(turn_complete=True),
+                        go_away=None,
+                        input_transcription=None,
+                        output_transcription=None,
+                    )
+                ],
+            ]
+
+        def receive(self):
+            turn = self._turns[self._turn_index] if self._turn_index < len(self._turns) else []
+            self._turn_index += 1
+
+            async def _iterator():
+                for message in turn:
+                    yield message
+
+            return _iterator()
+
+    async def _run() -> None:
+        await session._receiver_loop(_FakeSession())
+
+    asyncio.run(_run())
+
+    assert audio_events == [b"turn-1", b"turn-2"]
