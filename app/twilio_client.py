@@ -47,6 +47,10 @@ def _translation_webhook_url(path_call_sid: str = "pending") -> str:
     return f"{PUBLIC_URL}/twilio/webhook/{path_call_sid}"
 
 
+def _translation_status_callback_url(path_call_sid: str = "pending") -> str:
+    return f"{PUBLIC_URL}/twilio/status/{path_call_sid}"
+
+
 def generate_translation_media_stream_twiml(call_sid: str) -> str:
     response = VoiceResponse()
     connect = Connect()
@@ -123,6 +127,9 @@ def initiate_translation_outbound_call(to_number: str, from_number: str | None =
             from_=caller_id,
             url=_translation_webhook_url("pending"),
             method="POST",
+            status_callback=_translation_status_callback_url("pending"),
+            status_callback_method="POST",
+            status_callback_event=["initiated", "ringing", "answered", "completed"],
         )
     except TwilioRestException as exc:
         detail = exc.msg or str(exc) or "Twilio call creation failed"

@@ -86,19 +86,30 @@ def _extract_form_field_from_urlencoded_body(body: bytes, field_name: str) -> st
     return values[-1]
 
 
-async def _extract_twilio_call_sid(request: Request, fallback_call_sid: str) -> str:
+async def _extract_twilio_form_field(
+    request: Request,
+    field_name: str,
+    fallback_value: str | None = None,
+) -> str | None:
     content_type = (request.headers.get("content-type") or "").lower()
     if "application/x-www-form-urlencoded" in content_type:
-        sid = _extract_form_field_from_urlencoded_body(await request.body(), "CallSid")
-        return sid or fallback_call_sid
+        value = _extract_form_field_from_urlencoded_body(await request.body(), field_name)
+        return value or fallback_value
 
     try:
         form = await request.form()
     except Exception:
-        return fallback_call_sid
+        return fallback_value
 
-    sid = form.get("CallSid")
-    return str(sid) if sid else fallback_call_sid
+    value = form.get(field_name)
+    if value is None:
+        return fallback_value
+    return str(value)
+
+
+async def _extract_twilio_call_sid(request: Request, fallback_call_sid: str) -> str:
+    sid = await _extract_twilio_form_field(request, "CallSid", fallback_call_sid)
+    return sid or fallback_call_sid
 
 
 def _should_process_twilio_media_track(track: str | None) -> bool:
@@ -106,6 +117,22 @@ def _should_process_twilio_media_track(track: str | None) -> bool:
         return True
     normalized = track.strip().lower()
     return normalized not in {"outbound", "outbound_track"}
+
+
+def _map_twilio_call_status_to_internal(status: str | None) -> CallStatus | None:
+    if not status:
+        return None
+
+    normalized = status.strip().lower()
+    if normalized in {"queued", "initiated", "ringing"}:
+        return CallStatus.INITIATING
+    if normalized in {"in-progress", "answered"}:
+        return CallStatus.IN_PROGRESS
+    if normalized in {"completed", "canceled"}:
+        return CallStatus.COMPLETED
+    if normalized in {"failed", "busy", "no-answer"}:
+        return CallStatus.FAILED
+    return None
 
 
 @app.get("/")
@@ -286,6 +313,24 @@ async def twilio_media_stream(ws: WebSocket, call_sid: str) -> None:
         logger.error("[%s] Translation Twilio stream error: %s", stream_call_sid, exc)
     finally:
         await call_manager.cleanup_call(stream_call_sid, status=status)
+
+
+@app.post("/twilio/status/{call_sid}")
+async def twilio_status_webhook(call_sid: str, request: Request) -> dict[str, str]:
+    twilio_call_sid = await _extract_twilio_call_sid(request, call_sid)
+    twilio_status = await _extract_twilio_form_field(request, "CallStatus", "") or ""
+
+    mapped = _map_twilio_call_status_to_internal(twilio_status)
+    if mapped is None:
+        return {"ok": "true"}
+
+    if mapped in {CallStatus.COMPLETED, CallStatus.FAILED}:
+        logger.info("[%s] Twilio status callback terminal status=%s", twilio_call_sid, twilio_status)
+        await call_manager.cleanup_call(twilio_call_sid, status=mapped)
+    else:
+        call_manager.set_status(twilio_call_sid, mapped)
+
+    return {"ok": "true"}
 
 
 @app.post(
