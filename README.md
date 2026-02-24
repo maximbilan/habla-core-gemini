@@ -120,12 +120,69 @@ curl http://localhost:8080/
 ```
 
 `deploy.sh` auto-loads variables from local `.env` (if present) and forwards runtime settings to Cloud Run, including `GEMINI_MODEL`.
+It now also supports secure Secret Manager bindings via `--set-secrets` when you provide `SECRET_*` refs (for example `SECRET_HABLA_SECRET=habla-secret:latest`).
 
 ### Option B: Cloud Build
 
 ```bash
 gcloud builds submit --config cloudbuild.yaml .
 ```
+
+## Main Branch CI Deployment (Secure)
+
+This repo includes `.github/workflows/deploy-main.yml`:
+
+- Runs `./deploy.sh` on every push to `main` (including merge commits)
+- Can also be triggered manually with `workflow_dispatch`
+- Uses GitHub OIDC + Google Workload Identity Federation (no static JSON key)
+
+### 1) GitHub Secrets (required)
+
+- `GCP_WORKLOAD_IDENTITY_PROVIDER`
+  Example: `projects/123456789/locations/global/workloadIdentityPools/github/providers/github`
+- `GCP_SERVICE_ACCOUNT`
+  Example: `github-actions-deployer@<project>.iam.gserviceaccount.com`
+
+### 2) GitHub Repository Variables (required)
+
+- `GOOGLE_CLOUD_PROJECT`
+- `GOOGLE_CLOUD_LOCATION` (for example `us-central1`)
+- `GOOGLE_GENAI_USE_VERTEXAI` (`TRUE` recommended)
+- `GEMINI_MODEL` (for example `gemini-live-2.5-flash-native-audio`)
+- `TWILIO_FROM_NUMBER`
+- `TWILIO_ACCOUNT_SID` (or set `SECRET_TWILIO_ACCOUNT_SID` instead)
+- `HABLA_APP_BUNDLE_ID`
+
+Optional runtime tuning vars supported by workflow:
+- `GEMINI_VOICE_NAME`, `AGENT_TEXT_MODEL`
+- `DEFAULT_SOURCE_LANGUAGE`, `DEFAULT_TARGET_LANGUAGE`
+- `IOS_AUDIO_SAMPLE_RATE`, `GEMINI_AUDIO_SAMPLE_RATE`
+- `MAX_GEMINI_RECONNECT_ATTEMPTS`, `GEMINI_RECONNECT_BACKOFF_SECONDS`
+- `AUDIO_QUEUE_MAX_CHUNKS`, `ENABLE_TEXT_EVENTS`
+- `AGENT_TRANSCRIPT_DEDUPE_SECONDS`, `AGENT_AUTO_END_DELAY_SECONDS`
+- `MIN_INSTANCES`, `TIMEOUT_SECONDS`, `SESSION_AFFINITY`, `ALLOW_UNAUTHENTICATED`
+
+### 3) Secret Manager reference vars (recommended)
+
+Set these as GitHub Repository Variables to secret references (not values):
+
+- `SECRET_HABLA_SECRET` -> e.g. `habla-secret:latest`
+- `SECRET_TWILIO_AUTH_TOKEN` -> e.g. `twilio-auth-token:latest`
+- `SECRET_TWILIO_API_SECRET` -> e.g. `twilio-api-secret:latest` (if API key auth is used)
+- `SECRET_GOOGLE_API_KEY` -> e.g. `google-api-key:latest` (only if `GOOGLE_GENAI_USE_VERTEXAI=FALSE`)
+- `SECRET_TWILIO_ACCOUNT_SID` -> optional, if you also keep Account SID in Secret Manager
+
+The workflow sets `USE_SECRET_MANAGER_SECRETS=TRUE`, so `deploy.sh` will bind these via Cloud Run `--set-secrets`.
+
+### 4) IAM required for deploy service account
+
+Grant your GitHub deploy service account at least:
+
+- `roles/run.admin`
+- `roles/iam.serviceAccountUser` (on runtime service account used by Cloud Run)
+- `roles/cloudbuild.builds.editor`
+- `roles/artifactregistry.writer` (or equivalent container registry push role)
+- `roles/secretmanager.secretAccessor` (for all bound runtime secrets)
 
 ## Barge-in / Interruption Handling
 

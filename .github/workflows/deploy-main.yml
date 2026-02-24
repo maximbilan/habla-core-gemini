@@ -1,0 +1,69 @@
+name: Deploy Main
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (OIDC)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ vars.GOOGLE_CLOUD_PROJECT }}
+
+      - name: Deploy via deploy.sh
+        env:
+          SERVICE_NAME: habla-core-gemini
+          IMAGE_TAG: main-${{ github.sha }}
+          GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
+          GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION }}
+          GOOGLE_GENAI_USE_VERTEXAI: ${{ vars.GOOGLE_GENAI_USE_VERTEXAI }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_VOICE_NAME: ${{ vars.GEMINI_VOICE_NAME }}
+          AGENT_TEXT_MODEL: ${{ vars.AGENT_TEXT_MODEL }}
+          DEFAULT_SOURCE_LANGUAGE: ${{ vars.DEFAULT_SOURCE_LANGUAGE }}
+          DEFAULT_TARGET_LANGUAGE: ${{ vars.DEFAULT_TARGET_LANGUAGE }}
+          TWILIO_FROM_NUMBER: ${{ vars.TWILIO_FROM_NUMBER }}
+          TWILIO_ACCOUNT_SID: ${{ vars.TWILIO_ACCOUNT_SID }}
+          HABLA_APP_BUNDLE_ID: ${{ vars.HABLA_APP_BUNDLE_ID }}
+          IOS_AUDIO_SAMPLE_RATE: ${{ vars.IOS_AUDIO_SAMPLE_RATE }}
+          GEMINI_AUDIO_SAMPLE_RATE: ${{ vars.GEMINI_AUDIO_SAMPLE_RATE }}
+          MAX_GEMINI_RECONNECT_ATTEMPTS: ${{ vars.MAX_GEMINI_RECONNECT_ATTEMPTS }}
+          GEMINI_RECONNECT_BACKOFF_SECONDS: ${{ vars.GEMINI_RECONNECT_BACKOFF_SECONDS }}
+          AUDIO_QUEUE_MAX_CHUNKS: ${{ vars.AUDIO_QUEUE_MAX_CHUNKS }}
+          ENABLE_TEXT_EVENTS: ${{ vars.ENABLE_TEXT_EVENTS }}
+          AGENT_TRANSCRIPT_DEDUPE_SECONDS: ${{ vars.AGENT_TRANSCRIPT_DEDUPE_SECONDS }}
+          AGENT_AUTO_END_DELAY_SECONDS: ${{ vars.AGENT_AUTO_END_DELAY_SECONDS }}
+          USE_SECRET_MANAGER_SECRETS: "TRUE"
+          MIN_INSTANCES: ${{ vars.MIN_INSTANCES }}
+          TIMEOUT_SECONDS: ${{ vars.TIMEOUT_SECONDS }}
+          SESSION_AFFINITY: ${{ vars.SESSION_AFFINITY }}
+          ALLOW_UNAUTHENTICATED: ${{ vars.ALLOW_UNAUTHENTICATED }}
+          SECRET_HABLA_SECRET: ${{ vars.SECRET_HABLA_SECRET }}
+          SECRET_TWILIO_ACCOUNT_SID: ${{ vars.SECRET_TWILIO_ACCOUNT_SID }}
+          SECRET_TWILIO_AUTH_TOKEN: ${{ vars.SECRET_TWILIO_AUTH_TOKEN }}
+          SECRET_TWILIO_API_SECRET: ${{ vars.SECRET_TWILIO_API_SECRET }}
+          SECRET_GOOGLE_API_KEY: ${{ vars.SECRET_GOOGLE_API_KEY }}
+        run: ./deploy.sh
