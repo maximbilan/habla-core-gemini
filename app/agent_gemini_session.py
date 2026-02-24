@@ -160,7 +160,7 @@ class AgentGeminiSession:
 
     async def _run_single_session(self) -> None:
         config = {
-            "response_modalities": ["AUDIO", "TEXT"],
+            "response_modalities": ["AUDIO"],
             "system_instruction": self.system_prompt,
             "speech_config": {
                 "language_code": self.target_language_code,
