@@ -73,6 +73,7 @@ class AgentGeminiSession:
         self._runner_task: asyncio.Task[None] | None = None
         self._stop_requested = False
         self._last_status = ""
+        self._pending_transcripts: dict[str, str] = {}
 
         if using_vertex_ai():
             self._client = genai.Client(
@@ -175,6 +176,7 @@ class AgentGeminiSession:
 
         logger.info("[%s] opening Gemini Live model %s", self.session_id, self._model)
         async with self._client.aio.live.connect(model=self._model, config=config) as session:
+            self._pending_transcripts.clear()
             sender_task = asyncio.create_task(self._sender_loop(session))
             receiver_task = asyncio.create_task(self._receiver_loop(session))
             tasks = {sender_task, receiver_task}
@@ -226,38 +228,50 @@ class AgentGeminiSession:
     async def _receiver_loop(self, session) -> None:
         try:
             async for message in session.receive():
+                seen_transcript_signatures: set[str] = set()
+
                 audio_data = getattr(message, "data", None)
                 if audio_data:
+                    await self._flush_pending_transcript(role="callee")
                     await self._emit_status("speaking")
                     await self._on_audio_output(audio_data)
 
                 server_content = getattr(message, "server_content", None)
+                turn_complete = False
                 if server_content:
                     if getattr(server_content, "interrupted", False):
+                        self._pending_transcripts.pop("agent", None)
                         await self._on_interrupted()
                         await self._emit_status("listening")
 
-                    await self._emit_transcription_from_obj(
+                    await self._ingest_transcription_candidate(
                         role="callee",
                         tx_obj=getattr(server_content, "input_transcription", None),
+                        seen_signatures=seen_transcript_signatures,
                     )
-                    await self._emit_transcription_from_obj(
+                    await self._ingest_transcription_candidate(
                         role="agent",
                         tx_obj=getattr(server_content, "output_transcription", None),
+                        seen_signatures=seen_transcript_signatures,
                     )
 
-                    if bool(getattr(server_content, "turn_complete", False)):
-                        await self._emit_status("listening")
+                    turn_complete = bool(getattr(server_content, "turn_complete", False))
 
                 # Some SDK variants expose transcriptions directly on the message object.
-                await self._emit_transcription_from_obj(
+                await self._ingest_transcription_candidate(
                     role="callee",
                     tx_obj=getattr(message, "input_transcription", None),
+                    seen_signatures=seen_transcript_signatures,
                 )
-                await self._emit_transcription_from_obj(
+                await self._ingest_transcription_candidate(
                     role="agent",
                     tx_obj=getattr(message, "output_transcription", None),
+                    seen_signatures=seen_transcript_signatures,
                 )
+
+                if turn_complete:
+                    await self._flush_all_pending_transcripts()
+                    await self._emit_status("listening")
 
                 go_away = getattr(message, "go_away", None)
                 if go_away is not None:
@@ -272,7 +286,13 @@ class AgentGeminiSession:
         if not self._stop_requested:
             raise _ReconnectSession("receive loop ended")
 
-    async def _emit_transcription_from_obj(self, *, role: str, tx_obj) -> None:
+    async def _ingest_transcription_candidate(
+        self,
+        *,
+        role: str,
+        tx_obj,
+        seen_signatures: set[str],
+    ) -> None:
         if tx_obj is None:
             return
 
@@ -280,16 +300,46 @@ class AgentGeminiSession:
         if not isinstance(text, str) or not text.strip():
             return
 
-        is_final = self._is_transcription_final(tx_obj)
+        cleaned = text.strip()
+        is_final = self._transcription_finality(tx_obj)
+        signature = f"{role}|{cleaned.lower()}|{is_final!r}"
+        if signature in seen_signatures:
+            return
+        seen_signatures.add(signature)
+
+        if is_final is True:
+            self._pending_transcripts.pop(role, None)
+            await self._emit_final_transcript(role=role, text=cleaned)
+            return
+
+        # Unknown/partial transcription: keep the latest text and flush at turn boundaries.
+        self._pending_transcripts[role] = cleaned
+        if role == "callee":
+            await self._emit_status("listening")
+
+    async def _flush_pending_transcript(self, *, role: str) -> None:
+        pending = self._pending_transcripts.pop(role, None)
+        if not pending:
+            return
+        await self._emit_final_transcript(role=role, text=pending)
+
+    async def _flush_all_pending_transcripts(self) -> None:
+        await self._flush_pending_transcript(role="callee")
+        await self._flush_pending_transcript(role="agent")
+
+    async def _emit_final_transcript(self, *, role: str, text: str) -> None:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
 
         if role == "callee":
             await self._emit_status("listening")
-        elif role == "agent" and is_final:
+        elif role == "agent":
             await self._emit_status("thinking")
 
-        await self._on_transcript(role, text.strip(), is_final)
+        await self._on_transcript(role, cleaned, True)
 
-    def _is_transcription_final(self, tx_obj) -> bool:
+    def _transcription_finality(self, tx_obj) -> bool | None:
         for field in (
             "is_final",
             "finished",
@@ -300,7 +350,13 @@ class AgentGeminiSession:
             value = getattr(tx_obj, field, None)
             if isinstance(value, bool):
                 return value
-        return True
+            if isinstance(value, str):
+                normalized = value.strip().lower()
+                if normalized in {"true", "final", "done", "complete", "completed", "finished"}:
+                    return True
+                if normalized in {"false", "partial", "interim", "in_progress", "inprogress"}:
+                    return False
+        return None
 
     async def _send_instruction(self, session, instruction: str) -> None:
         await self._emit_status("thinking")
