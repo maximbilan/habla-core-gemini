@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from fastapi import WebSocket
@@ -75,6 +76,7 @@ class AgentCallManager:
         self._recent_transcript_emit_monotonic: dict[str, float] = {}
         self._recent_agent_turns_normalized: list[str] = []
         self._last_runtime_coaching_monotonic = 0.0
+        self._has_callee_uttered = False
 
     def status_payload(self) -> dict:
         return {
@@ -206,6 +208,8 @@ class AgentCallManager:
             return
         if not is_final:
             return
+        if role == "callee":
+            self._has_callee_uttered = True
         if self._is_control_transcript_payload(cleaned):
             return
         if role == "agent" and self._is_repetitive_agent_turn(cleaned):
@@ -241,6 +245,9 @@ class AgentCallManager:
             )
 
         asyncio.create_task(_translate_and_emit())
+
+        if role == "agent" and self._has_callee_uttered and self._should_auto_end_after_agent_turn(cleaned):
+            self._schedule_auto_end_after_farewell()
 
     async def handle_agent_status(self, status: str) -> None:
         await self._send_ios({"type": "agent_status", "status": status})
@@ -420,6 +427,75 @@ class AgentCallManager:
 
         known_control_keys = {"interrupted", "event", "type", "status", "reason"}
         return bool(known_control_keys.intersection(decoded.keys())) or len(decoded) <= 3
+
+    def _schedule_auto_end_after_farewell(self) -> None:
+        if self._ending:
+            return
+        if self._auto_end_task and not self._auto_end_task.done():
+            return
+
+        async def _auto_end_later() -> None:
+            await asyncio.sleep(AGENT_AUTO_END_DELAY_SECONDS)
+            if not self._ending:
+                await self.end_call()
+
+        logger.info("[%s] scheduling automatic call end after farewell", self.call_sid)
+        self._auto_end_task = asyncio.create_task(_auto_end_later())
+
+    def _should_auto_end_after_agent_turn(self, text: str) -> bool:
+        normalized = self._normalize_for_intent_detection(text)
+        if not normalized:
+            return False
+
+        if "?" in text:
+            return False
+
+        continuation_markers = (
+            "confirm",
+            "follow up",
+            "let me check",
+            "one moment",
+            "need to",
+            "i need",
+            "could you",
+            "can you",
+            "would you",
+            "please",
+        )
+        if any(marker in normalized for marker in continuation_markers):
+            return False
+
+        goodbye_markers = (
+            "goodbye",
+            "bye",
+            "bye bye",
+            "talk to you later",
+            "have a good day",
+            "have a great day",
+            "take care",
+        )
+        closing_markers = (
+            "thank you for your help",
+            "thanks for your help",
+            "thanks for your time",
+            "that is all",
+            "thats all",
+            "no more questions",
+            "nothing else",
+            "that should be everything",
+            "we are all set",
+        )
+
+        return any(marker in normalized for marker in goodbye_markers) or any(
+            marker in normalized for marker in closing_markers
+        )
+
+    def _normalize_for_intent_detection(self, text: str) -> str:
+        normalized = " ".join(text.strip().lower().split())
+        normalized = "".join(
+            ch for ch in unicodedata.normalize("NFKD", normalized) if not unicodedata.combining(ch)
+        )
+        return normalized
 
 
 class AgentCallRegistry:

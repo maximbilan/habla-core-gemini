@@ -164,3 +164,23 @@ def test_receiver_loop_continues_across_turn_boundaries() -> None:
     asyncio.run(_run())
 
     assert audio_events == [b"turn-1", b"turn-2"]
+
+
+def test_text_fallback_is_buffered_when_transcription_missing() -> None:
+    session, _, transcripts = _build_test_session()
+
+    async def _run() -> None:
+        seen: set[str] = set()
+        await session._ingest_text_candidate(
+            role="agent",
+            text="Claro, puedo ayudarle con ese pedido.",
+            seen_signatures=seen,
+        )
+        assert transcripts == []
+        assert session._pending_transcripts == {"agent": "Claro, puedo ayudarle con ese pedido."}
+
+        await session._flush_pending_transcript(role="agent")
+
+    asyncio.run(_run())
+
+    assert transcripts == [("agent", "Claro, puedo ayudarle con ese pedido.", True)]

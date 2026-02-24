@@ -160,7 +160,7 @@ class AgentGeminiSession:
 
     async def _run_single_session(self) -> None:
         config = {
-            "response_modalities": ["AUDIO"],
+            "response_modalities": ["AUDIO", "TEXT"],
             "system_instruction": self.system_prompt,
             "speech_config": {
                 "language_code": self.target_language_code,
@@ -247,18 +247,27 @@ class AgentGeminiSession:
                             await self._on_interrupted()
                             await self._emit_status("listening")
 
+                        output_tx_present = False
                         await self._ingest_transcription_candidate(
                             role="callee",
                             tx_obj=getattr(server_content, "input_transcription", None),
                             seen_signatures=seen_transcript_signatures,
                         )
+                        server_output_tx = getattr(server_content, "output_transcription", None)
+                        server_output_text = (
+                            getattr(server_output_tx, "text", None) if server_output_tx is not None else None
+                        )
+                        if isinstance(server_output_text, str) and server_output_text.strip():
+                            output_tx_present = True
                         await self._ingest_transcription_candidate(
                             role="agent",
-                            tx_obj=getattr(server_content, "output_transcription", None),
+                            tx_obj=server_output_tx,
                             seen_signatures=seen_transcript_signatures,
                         )
 
                         turn_complete = bool(getattr(server_content, "turn_complete", False))
+                    else:
+                        output_tx_present = False
 
                     # Some SDK variants expose transcriptions directly on the message object.
                     await self._ingest_transcription_candidate(
@@ -266,11 +275,28 @@ class AgentGeminiSession:
                         tx_obj=getattr(message, "input_transcription", None),
                         seen_signatures=seen_transcript_signatures,
                     )
+                    message_output_tx = getattr(message, "output_transcription", None)
+                    message_output_text = (
+                        getattr(message_output_tx, "text", None)
+                        if message_output_tx is not None
+                        else None
+                    )
+                    if isinstance(message_output_text, str) and message_output_text.strip():
+                        output_tx_present = True
                     await self._ingest_transcription_candidate(
                         role="agent",
-                        tx_obj=getattr(message, "output_transcription", None),
+                        tx_obj=message_output_tx,
                         seen_signatures=seen_transcript_signatures,
                     )
+
+                    # Fallback for SDK/model variants where output_transcription is sparse
+                    # but textual model_turn content is present.
+                    if not output_tx_present:
+                        await self._ingest_text_candidate(
+                            role="agent",
+                            text=getattr(message, "text", None),
+                            seen_signatures=seen_transcript_signatures,
+                        )
 
                     if turn_complete:
                         await self._flush_all_pending_transcripts()
@@ -329,6 +355,29 @@ class AgentGeminiSession:
         )
         if role == "callee":
             await self._emit_status("listening")
+
+    async def _ingest_text_candidate(
+        self,
+        *,
+        role: str,
+        text: str | None,
+        seen_signatures: set[str],
+    ) -> None:
+        if not isinstance(text, str):
+            return
+        cleaned = text.strip()
+        if not cleaned:
+            return
+
+        signature = f"{role}|{cleaned.lower()}|text_fallback"
+        if signature in seen_signatures:
+            return
+        seen_signatures.add(signature)
+
+        self._pending_transcripts[role] = self._coalesce_partial_transcript(
+            previous=self._pending_transcripts.get(role),
+            incoming=cleaned,
+        )
 
     async def _flush_pending_transcript(self, *, role: str) -> None:
         pending = self._pending_transcripts.pop(role, None)
