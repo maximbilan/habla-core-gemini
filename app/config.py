@@ -123,12 +123,16 @@ def twilio_enabled() -> bool:
     return bool(TWILIO_ACCOUNT_SID and (TWILIO_AUTH_TOKEN or (TWILIO_API_SID and TWILIO_API_SECRET)))
 
 
-def validate_twilio_configuration() -> None:
+def validate_twilio_client_configuration() -> None:
     if not twilio_enabled():
         raise ValueError(
             "Twilio is not configured. Set TWILIO_ACCOUNT_SID plus TWILIO_AUTH_TOKEN "
-            "(or TWILIO_API_SID/TWILIO_API_SECRET), and TWILIO_FROM_NUMBER."
+            "(or TWILIO_API_SID/TWILIO_API_SECRET)."
         )
+
+
+def validate_twilio_configuration() -> None:
+    validate_twilio_client_configuration()
     if not TWILIO_FROM_NUMBER:
         raise ValueError("TWILIO_FROM_NUMBER is required for agent outbound calls")
     if not PUBLIC_URL:

@@ -16,6 +16,7 @@ from app.config import (
     TWILIO_API_SID,
     TWILIO_AUTH_TOKEN,
     TWILIO_FROM_NUMBER,
+    validate_twilio_client_configuration,
     validate_twilio_configuration,
 )
 
@@ -23,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 def get_twilio_client() -> Client:
-    validate_twilio_configuration()
+    validate_twilio_client_configuration()
     # Twilio API keys use SK...; guard against misconfigured AC... values.
     if (
         TWILIO_API_SID

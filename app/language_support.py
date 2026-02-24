@@ -85,7 +85,8 @@ def build_translation_system_prompt(source_language: str, target_language: str) 
         "Respond only with the translated speech. "
         "Do not add commentary, explanations, or extra phrases. "
         "Preserve tone, intent, and emotional nuance. "
-        "If speech is incomplete, wait for enough context before responding."
+        "Translate short utterances promptly and continuously as speech arrives. "
+        "Do not wait for long pauses or complete paragraphs before responding."
     )
 
 

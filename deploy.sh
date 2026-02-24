@@ -15,6 +15,16 @@ IMAGE="gcr.io/${PROJECT_ID}/${SERVICE_NAME}"
 PUBLIC_URL="${PUBLIC_URL:-}"
 USE_VERTEX_AI="$(echo "${GOOGLE_GENAI_USE_VERTEXAI:-TRUE}" | tr '[:lower:]' '[:upper:]')"
 
+gcloud config set project "${PROJECT_ID}" >/dev/null
+
+if [[ -z "${PUBLIC_URL}" ]]; then
+  EXISTING_URL="$(gcloud run services describe "${SERVICE_NAME}" --region "${REGION}" --format='value(status.url)' 2>/dev/null || true)"
+  if [[ -n "${EXISTING_URL}" ]]; then
+    PUBLIC_URL="${EXISTING_URL}"
+    echo "PUBLIC_URL not set; using current Cloud Run URL: ${PUBLIC_URL}"
+  fi
+fi
+
 SET_ENV_VARS=""
 
 add_env_var() {
