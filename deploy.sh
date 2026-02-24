@@ -137,7 +137,7 @@ if [[ -n "${TWILIO_API_SID:-}" ]]; then
 fi
 
 printf 'Building image with Cloud Build...\n'
-gcloud builds submit --tag "${IMAGE}" .
+gcloud builds submit --tag "${IMAGE}" --suppress-logs .
 
 printf 'Deploying to Cloud Run...\n'
 DEPLOY_ARGS=(
