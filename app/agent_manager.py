@@ -31,6 +31,11 @@ from app.twilio_client import end_twilio_call
 
 logger = logging.getLogger(__name__)
 
+RUNTIME_COACHING_COOLDOWN_SECONDS = 0.75
+MAX_RECENT_AGENT_TURNS = 6
+AGENT_REPETITION_WINDOW = 4
+AGENT_REPETITION_SIMILARITY_THRESHOLD = 0.84
+
 
 @dataclass(slots=True)
 class AgentCallConfig:
@@ -68,6 +73,8 @@ class AgentCallManager:
         self._opening_instruction_sent = False
         self._auto_end_task: asyncio.Task | None = None
         self._recent_transcript_emit_monotonic: dict[str, float] = {}
+        self._recent_agent_turns_normalized: list[str] = []
+        self._last_runtime_coaching_monotonic = 0.0
 
     def status_payload(self) -> dict:
         return {
@@ -199,6 +206,13 @@ class AgentCallManager:
             return
         if not is_final:
             return
+        if self._is_control_transcript_payload(cleaned):
+            return
+        if role == "agent" and self._is_repetitive_agent_turn(cleaned):
+            await self._inject_runtime_instruction(
+                "You are repeating prior phrasing. Rephrase naturally in one short sentence, "
+                "acknowledge the callee's latest point, and ask at most one focused follow-up question."
+            )
         if not self._should_emit_transcript(role, cleaned):
             return
 
@@ -331,6 +345,81 @@ class AgentCallManager:
         normalized = " ".join(text.strip().lower().split())
         normalized = re.sub(r"[^\w\s]", "", normalized)
         return normalized
+
+    async def _inject_runtime_instruction(self, instruction: str) -> None:
+        if not instruction.strip():
+            return
+        if not self.gemini_session or not self.gemini_session.is_active:
+            return
+
+        now = asyncio.get_running_loop().time()
+        if (
+            self._last_runtime_coaching_monotonic > 0
+            and now - self._last_runtime_coaching_monotonic < RUNTIME_COACHING_COOLDOWN_SECONDS
+        ):
+            return
+
+        self._last_runtime_coaching_monotonic = now
+        try:
+            await self.gemini_session.inject_instruction(instruction.strip())
+        except Exception as exc:
+            logger.warning("[%s] failed injecting runtime instruction: %s", self.call_sid, exc)
+
+    def _is_repetitive_agent_turn(self, text: str) -> bool:
+        normalized = self._normalize_transcript(text)
+        if not normalized:
+            return False
+
+        recent = self._recent_agent_turns_normalized[-AGENT_REPETITION_WINDOW:]
+        repetitive = any(
+            self._agent_turn_similarity(normalized, previous) >= AGENT_REPETITION_SIMILARITY_THRESHOLD
+            for previous in recent
+        )
+
+        self._recent_agent_turns_normalized.append(normalized)
+        if len(self._recent_agent_turns_normalized) > MAX_RECENT_AGENT_TURNS:
+            self._recent_agent_turns_normalized = self._recent_agent_turns_normalized[
+                -MAX_RECENT_AGENT_TURNS:
+            ]
+        return repetitive
+
+    def _agent_turn_similarity(self, left: str, right: str) -> float:
+        if not left or not right:
+            return 0.0
+        if left == right:
+            return 1.0
+        if left in right or right in left:
+            shorter = min(len(left), len(right))
+            longer = max(len(left), len(right))
+            return (shorter / longer) if longer else 0.0
+
+        left_tokens = set(left.split())
+        right_tokens = set(right.split())
+        if not left_tokens or not right_tokens:
+            return 0.0
+
+        overlap = len(left_tokens.intersection(right_tokens))
+        return overlap / max(len(left_tokens), len(right_tokens))
+
+    def _is_control_transcript_payload(self, text: str) -> bool:
+        stripped = text.strip()
+        lowered = stripped.lower()
+        if lowered.startswith("[additional instruction from caller]"):
+            return True
+
+        if not (stripped.startswith("{") and stripped.endswith("}")):
+            return False
+
+        try:
+            decoded = json.loads(stripped)
+        except json.JSONDecodeError:
+            return False
+
+        if not isinstance(decoded, dict):
+            return False
+
+        known_control_keys = {"interrupted", "event", "type", "status", "reason"}
+        return bool(known_control_keys.intersection(decoded.keys())) or len(decoded) <= 3
 
 
 class AgentCallRegistry:
