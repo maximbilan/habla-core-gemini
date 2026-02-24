@@ -137,7 +137,38 @@ if [[ -n "${TWILIO_API_SID:-}" ]]; then
 fi
 
 printf 'Building image with Cloud Build...\n'
-gcloud builds submit --tag "${IMAGE}" --suppress-logs .
+BUILD_ID="$(
+  gcloud builds submit \
+    --tag "${IMAGE}" \
+    --async \
+    --format='value(metadata.build.id)' \
+    .
+)"
+
+if [[ -z "${BUILD_ID}" ]]; then
+  echo "Failed to obtain Cloud Build ID."
+  exit 1
+fi
+
+echo "Cloud Build started: ${BUILD_ID}"
+echo "Waiting for Cloud Build to finish..."
+while true; do
+  BUILD_STATUS="$(gcloud builds describe "${BUILD_ID}" --format='value(status)')"
+  case "${BUILD_STATUS}" in
+    SUCCESS)
+      echo "Cloud Build succeeded."
+      break
+      ;;
+    FAILURE|INTERNAL_ERROR|TIMEOUT|CANCELLED|EXPIRED)
+      echo "Cloud Build failed with status: ${BUILD_STATUS}"
+      gcloud builds describe "${BUILD_ID}" --format='yaml(id,status,logUrl)' || true
+      exit 1
+      ;;
+    *)
+      sleep 5
+      ;;
+  esac
+done
 
 printf 'Deploying to Cloud Run...\n'
 DEPLOY_ARGS=(
