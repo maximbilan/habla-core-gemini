@@ -24,7 +24,12 @@ logger = logging.getLogger(__name__)
 
 def get_twilio_client() -> Client:
     validate_twilio_configuration()
-    if TWILIO_API_SID and TWILIO_API_SECRET:
+    # Twilio API keys use SK...; guard against misconfigured AC... values.
+    if (
+        TWILIO_API_SID
+        and TWILIO_API_SECRET
+        and TWILIO_API_SID.strip().upper().startswith("SK")
+    ):
         return Client(TWILIO_API_SID, TWILIO_API_SECRET, TWILIO_ACCOUNT_SID)
     return Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
 
