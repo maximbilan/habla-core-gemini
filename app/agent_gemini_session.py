@@ -227,64 +227,74 @@ class AgentGeminiSession:
 
     async def _receiver_loop(self, session) -> None:
         try:
-            async for message in session.receive():
-                seen_transcript_signatures: set[str] = set()
+            while not self._stop_requested:
+                saw_message = False
+                async for message in session.receive():
+                    saw_message = True
+                    seen_transcript_signatures: set[str] = set()
 
-                audio_data = getattr(message, "data", None)
-                if audio_data:
-                    await self._flush_pending_transcript(role="callee")
-                    await self._emit_status("speaking")
-                    await self._on_audio_output(audio_data)
+                    audio_data = getattr(message, "data", None)
+                    if audio_data:
+                        await self._flush_pending_transcript(role="callee")
+                        await self._emit_status("speaking")
+                        await self._on_audio_output(audio_data)
 
-                server_content = getattr(message, "server_content", None)
-                turn_complete = False
-                if server_content:
-                    if getattr(server_content, "interrupted", False):
-                        self._pending_transcripts.pop("agent", None)
-                        await self._on_interrupted()
-                        await self._emit_status("listening")
+                    server_content = getattr(message, "server_content", None)
+                    turn_complete = False
+                    if server_content:
+                        if getattr(server_content, "interrupted", False):
+                            self._pending_transcripts.pop("agent", None)
+                            await self._on_interrupted()
+                            await self._emit_status("listening")
 
+                        await self._ingest_transcription_candidate(
+                            role="callee",
+                            tx_obj=getattr(server_content, "input_transcription", None),
+                            seen_signatures=seen_transcript_signatures,
+                        )
+                        await self._ingest_transcription_candidate(
+                            role="agent",
+                            tx_obj=getattr(server_content, "output_transcription", None),
+                            seen_signatures=seen_transcript_signatures,
+                        )
+
+                        turn_complete = bool(getattr(server_content, "turn_complete", False))
+
+                    # Some SDK variants expose transcriptions directly on the message object.
                     await self._ingest_transcription_candidate(
                         role="callee",
-                        tx_obj=getattr(server_content, "input_transcription", None),
+                        tx_obj=getattr(message, "input_transcription", None),
                         seen_signatures=seen_transcript_signatures,
                     )
                     await self._ingest_transcription_candidate(
                         role="agent",
-                        tx_obj=getattr(server_content, "output_transcription", None),
+                        tx_obj=getattr(message, "output_transcription", None),
                         seen_signatures=seen_transcript_signatures,
                     )
 
-                    turn_complete = bool(getattr(server_content, "turn_complete", False))
+                    if turn_complete:
+                        await self._flush_all_pending_transcripts()
+                        await self._emit_status("listening")
 
-                # Some SDK variants expose transcriptions directly on the message object.
-                await self._ingest_transcription_candidate(
-                    role="callee",
-                    tx_obj=getattr(message, "input_transcription", None),
-                    seen_signatures=seen_transcript_signatures,
-                )
-                await self._ingest_transcription_candidate(
-                    role="agent",
-                    tx_obj=getattr(message, "output_transcription", None),
-                    seen_signatures=seen_transcript_signatures,
-                )
+                    go_away = getattr(message, "go_away", None)
+                    if go_away is not None:
+                        raise _ReconnectSession("server requested go_away")
 
-                if turn_complete:
-                    await self._flush_all_pending_transcripts()
-                    await self._emit_status("listening")
+                if self._stop_requested:
+                    return
 
-                go_away = getattr(message, "go_away", None)
-                if go_away is not None:
-                    raise _ReconnectSession("server requested go_away")
+                # google-genai AsyncSession.receive() returns a single model turn and
+                # exits on turn_complete. Continue listening on the same WS session.
+                if saw_message:
+                    continue
+
+                raise _ReconnectSession("receive loop ended")
         except Exception as exc:
             if _is_graceful_api_close(exc):
                 if self._stop_requested:
                     return
                 raise _ReconnectSession("receive loop ended (1000)") from exc
             raise
-
-        if not self._stop_requested:
-            raise _ReconnectSession("receive loop ended")
 
     async def _ingest_transcription_candidate(
         self,
@@ -313,7 +323,10 @@ class AgentGeminiSession:
             return
 
         # Unknown/partial transcription: keep the latest text and flush at turn boundaries.
-        self._pending_transcripts[role] = cleaned
+        self._pending_transcripts[role] = self._coalesce_partial_transcript(
+            previous=self._pending_transcripts.get(role),
+            incoming=cleaned,
+        )
         if role == "callee":
             await self._emit_status("listening")
 
@@ -357,6 +370,25 @@ class AgentGeminiSession:
                 if normalized in {"false", "partial", "interim", "in_progress", "inprogress"}:
                     return False
         return None
+
+    def _coalesce_partial_transcript(self, *, previous: str | None, incoming: str) -> str:
+        if not previous:
+            return incoming
+
+        prev_norm = " ".join(previous.strip().lower().split())
+        new_norm = " ".join(incoming.strip().lower().split())
+
+        if prev_norm == new_norm:
+            return incoming if len(incoming) >= len(previous) else previous
+
+        if new_norm.startswith(prev_norm) or prev_norm.startswith(new_norm):
+            return incoming if len(incoming) >= len(previous) else previous
+
+        # Avoid replacing a rich partial sentence with a short trailing fragment.
+        if len(incoming) >= int(len(previous) * 0.75):
+            return incoming
+
+        return previous
 
     async def _send_instruction(self, session, instruction: str) -> None:
         await self._emit_status("thinking")
