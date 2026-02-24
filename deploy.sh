@@ -137,13 +137,23 @@ if [[ -n "${TWILIO_API_SID:-}" ]]; then
 fi
 
 printf 'Building image with Cloud Build...\n'
-BUILD_ID="$(
+BUILD_SUBMIT_OUTPUT="$(
   gcloud builds submit \
     --tag "${IMAGE}" \
     --async \
-    --format='value(metadata.build.id)' \
-    .
+    . 2>&1
 )"
+echo "${BUILD_SUBMIT_OUTPUT}"
+
+BUILD_ID="$(
+  printf '%s\n' "${BUILD_SUBMIT_OUTPUT}" \
+    | sed -nE 's#.*builds/([0-9a-f-]+).*#\1#p' \
+    | tail -n1
+)"
+
+if [[ -z "${BUILD_ID}" ]]; then
+  BUILD_ID="$(gcloud builds list --filter="images:${IMAGE}" --sort-by="~createTime" --limit=1 --format='value(id)')"
+fi
 
 if [[ -z "${BUILD_ID}" ]]; then
   echo "Failed to obtain Cloud Build ID."
