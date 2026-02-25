@@ -6,12 +6,9 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 
 from fastapi import WebSocket
-
-if TYPE_CHECKING:
-    from app.translation_call_bridge import TranslationCallBridge
 
 
 class CallStatus(str, Enum):
