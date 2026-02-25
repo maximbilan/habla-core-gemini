@@ -71,6 +71,7 @@ def test_same_message_dual_transcription_surface_is_deduped() -> None:
             tx_obj=tx_obj,
             seen_signatures=seen,
         )
+        await session._flush_pending_transcript(role="agent")
 
     asyncio.run(_run())
 
@@ -225,11 +226,31 @@ def test_text_fallback_is_ignored_if_same_text_already_final() -> None:
             text="Confirmed.",
             seen_signatures=seen,
         )
+        await session._flush_pending_transcript(role="agent")
 
     asyncio.run(_run())
 
     assert transcripts == [("agent", "Confirmed.", True)]
     assert session._pending_transcripts.get("agent") is None
+
+
+def test_agent_final_transcript_is_emitted_on_boundary_not_immediately() -> None:
+    session, _, transcripts = _build_test_session()
+
+    async def _run() -> None:
+        seen: set[str] = set()
+        await session._ingest_transcription_candidate(
+            role="agent",
+            tx_obj=SimpleNamespace(text="Possible?", finished=True),
+            seen_signatures=seen,
+        )
+        assert transcripts == []
+        assert session._pending_transcripts.get("agent") == "Possible?"
+        await session._flush_pending_transcript(role="agent")
+
+    asyncio.run(_run())
+
+    assert transcripts == [("agent", "Possible?", True)]
 
 
 def test_live_config_uses_single_audio_response_modality() -> None:

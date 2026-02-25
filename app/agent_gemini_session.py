@@ -314,6 +314,15 @@ class AgentGeminiSession:
             return
         seen_signatures.add(signature)
 
+        # Match the old backend behavior more closely: emit agent transcript as
+        # turn-level text (at turn boundary), not per-fragment updates.
+        if role == "agent":
+            self._pending_transcripts[role] = self._coalesce_partial_transcript(
+                previous=self._pending_transcripts.get(role),
+                incoming=cleaned,
+            )
+            return
+
         if is_final is True:
             self._pending_transcripts.pop(role, None)
             await self._emit_final_transcript(role=role, text=cleaned)
