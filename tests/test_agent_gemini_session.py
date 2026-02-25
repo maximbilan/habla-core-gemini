@@ -267,6 +267,22 @@ def test_agent_fragments_merge_into_single_turn_text() -> None:
     assert "two bottles per week" in merged.lower()
 
 
+def test_agent_fragments_keep_leading_context_when_split() -> None:
+    session = object.__new__(AgentGeminiSession)
+    session._agent_turn_fragments = []
+
+    session._add_agent_fragment("We need to order two bottles a week for the following")
+    session._add_agent_fragment("address is C/ Frigola - PTA 26, Paterna.")
+    session._add_agent_fragment("Is that something you can help with?")
+
+    merged = session._build_agent_turn_text()
+    merged_lower = merged.lower()
+
+    assert "we need to order two bottles a week for the following" in merged_lower
+    assert "address is c/ frigola - pta 26, paterna." in merged_lower
+    assert "is that something you can help with?" in merged_lower
+
+
 def test_live_config_uses_single_audio_response_modality() -> None:
     session = object.__new__(AgentGeminiSession)
     session.system_prompt = "prompt"

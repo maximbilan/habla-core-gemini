@@ -463,15 +463,37 @@ class AgentGeminiSession:
         if not fragments:
             return ""
 
-        best = max(fragments, key=lambda item: len(item))
-        best_words = len(best.split())
-        if best_words >= 6:
-            return best
-
         merged = fragments[0]
         for fragment in fragments[1:]:
-            merged = self._merge_fragment_text(merged, fragment)
+            merged = self._merge_or_replace_agent_text(merged, fragment)
         return merged
+
+    def _merge_or_replace_agent_text(self, current: str, incoming: str) -> str:
+        current_norm = " ".join(current.strip().lower().split())
+        incoming_norm = " ".join(incoming.strip().lower().split())
+        if not current_norm:
+            return incoming
+        if not incoming_norm:
+            return current
+
+        current_word_count = len(current_norm.split())
+        incoming_word_count = len(incoming_norm.split())
+        # Prefer richer follow-up text over very short/ambiguous fragments.
+        if current_word_count <= 2 and incoming_word_count >= 6:
+            return incoming
+
+        if incoming_norm == current_norm:
+            return incoming if len(incoming) >= len(current) else current
+
+        if incoming_norm.startswith(current_norm) or current_norm.startswith(incoming_norm):
+            return incoming if len(incoming) >= len(current) else current
+
+        if incoming_norm in current_norm:
+            return current
+        if current_norm in incoming_norm:
+            return incoming
+
+        return self._merge_fragment_text(current, incoming)
 
     def _merge_fragment_text(self, left: str, right: str) -> str:
         if not left:
