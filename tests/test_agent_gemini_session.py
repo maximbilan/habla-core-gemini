@@ -295,6 +295,52 @@ def test_short_greeting_fragment_is_preserved_in_merged_turn() -> None:
     assert "two bottles of water per week" in merged.lower()
 
 
+def test_late_greeting_fragment_is_prepended_when_turn_starts_with_orphan_word() -> None:
+    session = object.__new__(AgentGeminiSession)
+    session._agent_turn_fragments = []
+
+    session._add_agent_fragment("of two bottles of water a week. The address is C/ Frigola - PTA 26, Paterna.")
+    session._add_agent_fragment("Hello there")
+
+    merged = session._build_agent_turn_text().lower()
+    assert merged.startswith("hello there")
+    assert "of two bottles of water a week" in merged
+
+
+def test_model_turn_text_candidate_upgrades_truncated_output_transcription() -> None:
+    session, _, _ = _build_test_session()
+
+    async def _run() -> None:
+        seen: set[str] = set()
+        await session._ingest_transcription_candidate(
+            role="agent",
+            tx_obj=SimpleNamespace(text="of two bottles of water a week."),
+            seen_signatures=seen,
+        )
+
+        server_content = SimpleNamespace(
+            model_turn=SimpleNamespace(
+                parts=[
+                    SimpleNamespace(
+                        text="Hello there, I want to set up an order of two bottles of water a week.",
+                    )
+                ]
+            )
+        )
+        for candidate in session._extract_model_turn_text_candidates(server_content):
+            await session._ingest_text_candidate(
+                role="agent",
+                text=candidate,
+                seen_signatures=seen,
+            )
+
+    asyncio.run(_run())
+
+    merged = session._pending_transcripts.get("agent", "").lower()
+    assert merged.startswith("hello there")
+    assert "two bottles of water a week" in merged
+
+
 def test_live_config_uses_single_audio_response_modality() -> None:
     session = object.__new__(AgentGeminiSession)
     session.system_prompt = "prompt"

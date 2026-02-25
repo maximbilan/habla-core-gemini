@@ -31,6 +31,17 @@ logger = logging.getLogger(__name__)
 _INPUT_KIND_AUDIO = "audio"
 _INPUT_KIND_INSTRUCTION = "instruction"
 _INPUT_KIND_STOP = "stop"
+_ORPHAN_START_TOKENS = {
+    "of",
+    "to",
+    "and",
+    "or",
+    "but",
+    "then",
+    "that",
+    "which",
+    "because",
+}
 
 
 class _ReconnectSession(Exception):
@@ -247,6 +258,12 @@ class AgentGeminiSession:
                             tx_obj=getattr(server_content, "output_transcription", None),
                             seen_signatures=seen_transcript_signatures,
                         )
+                        for candidate_text in self._extract_model_turn_text_candidates(server_content):
+                            await self._ingest_text_candidate(
+                                role="agent",
+                                text=candidate_text,
+                                seen_signatures=seen_transcript_signatures,
+                            )
 
                         turn_complete = bool(getattr(server_content, "turn_complete", False))
 
@@ -446,17 +463,10 @@ class AgentGeminiSession:
         if any(normalized == existing.lower() for existing in self._agent_turn_fragments):
             return
 
-        if any(normalized in existing.lower() for existing in self._agent_turn_fragments):
-            return
-
-        # Replace shorter fragment if new one subsumes it.
-        retained: list[str] = []
-        for existing in self._agent_turn_fragments:
-            if existing.lower() in normalized and len(existing) < len(cleaned):
-                continue
-            retained.append(existing)
-        retained.append(cleaned)
-        self._agent_turn_fragments = retained[-12:]
+        # Preserve arrival order; late prefix fragments can still be stitched
+        # back to the front by bidirectional merge scoring.
+        self._agent_turn_fragments.append(cleaned)
+        self._agent_turn_fragments = self._agent_turn_fragments[-20:]
 
     def _build_agent_turn_text(self) -> str:
         fragments = getattr(self, "_agent_turn_fragments", [])
@@ -465,8 +475,59 @@ class AgentGeminiSession:
 
         merged = fragments[0]
         for fragment in fragments[1:]:
-            merged = self._merge_or_replace_agent_text(merged, fragment)
+            merged = self._merge_fragment_bidirectional(merged, fragment)
         return merged
+
+    def _merge_fragment_bidirectional(self, current: str, incoming: str) -> str:
+        forward = self._merge_or_replace_agent_text(current, incoming)
+        backward = self._merge_or_replace_agent_text(incoming, current)
+        if forward == backward:
+            return forward
+        return self._choose_better_merged_text(forward, backward)
+
+    def _choose_better_merged_text(self, left: str, right: str) -> str:
+        if self._is_noisy_question_tail_extension(base=left, candidate=right):
+            return left
+        if self._is_noisy_question_tail_extension(base=right, candidate=left):
+            return right
+
+        left_score = self._merged_text_score(left)
+        right_score = self._merged_text_score(right)
+
+        if right_score > left_score:
+            return right
+        if left_score > right_score:
+            return left
+        if len(right) > len(left):
+            return right
+        return left
+
+    def _merged_text_score(self, text: str) -> int:
+        tokens = text.strip().lower().split()
+        if not tokens:
+            return -10_000
+
+        score = len(tokens)
+        if tokens[0] in _ORPHAN_START_TOKENS:
+            score -= 5
+        if tokens[0] in {"is", "are", "was", "were"}:
+            score -= 3
+        return score
+
+    def _is_noisy_question_tail_extension(self, *, base: str, candidate: str) -> bool:
+        base_norm = " ".join(base.strip().lower().split())
+        candidate_norm = " ".join(candidate.strip().lower().split())
+        if not base_norm or not candidate_norm:
+            return False
+        if not candidate_norm.startswith(base_norm):
+            return False
+
+        tail = candidate_norm[len(base_norm):].strip()
+        if not tail:
+            return False
+
+        tail_words = tail.split()
+        return len(tail_words) <= 2 and tail.endswith("?")
 
     def _merge_or_replace_agent_text(self, current: str, incoming: str) -> str:
         current_norm = " ".join(current.strip().lower().split())
@@ -530,6 +591,22 @@ class AgentGeminiSession:
             return right
 
         return f"{left} {right}"
+
+    def _extract_model_turn_text_candidates(self, server_content) -> list[str]:
+        model_turn = getattr(server_content, "model_turn", None)
+        if model_turn is None:
+            return []
+
+        parts = getattr(model_turn, "parts", None) or []
+        results: list[str] = []
+        for part in parts:
+            text = getattr(part, "text", None)
+            if not isinstance(text, str):
+                continue
+            cleaned = text.strip()
+            if cleaned:
+                results.append(cleaned)
+        return results
 
     async def _send_instruction(self, session, instruction: str) -> None:
         await self._emit_status("thinking")
