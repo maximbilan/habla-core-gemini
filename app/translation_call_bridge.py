@@ -29,10 +29,18 @@ def _json_message(payload: dict[str, object]) -> str:
 class TranslationCallBridge:
     """Owns two Gemini sessions for full-duplex phone-call translation."""
 
-    def __init__(self, *, call_sid: str, source_language: str, target_language: str) -> None:
+    def __init__(
+        self,
+        *,
+        call_sid: str,
+        source_language: str,
+        target_language: str,
+        voice_name: str,
+    ) -> None:
         self.call_sid = call_sid
         self.source_language = source_language
         self.target_language = target_language
+        self.voice_name = voice_name
 
         self.ios_ws: Optional[WebSocket] = None
         self.twilio_ws: Optional[WebSocket] = None
@@ -53,6 +61,7 @@ class TranslationCallBridge:
             call_sid=f"{self.call_sid}-a",
             source_language=self.source_language,
             target_language=self.target_language,
+            voice_name=self.voice_name,
         )
         await self._a_source_to_target.start()
         self._tasks.append(asyncio.create_task(self._route_a_to_twilio()))
@@ -74,6 +83,7 @@ class TranslationCallBridge:
             call_sid=f"{self.call_sid}-b",
             source_language=self.target_language,
             target_language=self.source_language,
+            voice_name=self.voice_name,
         )
         await self._b_target_to_source.start()
         self._tasks.append(asyncio.create_task(self._route_b_to_ios()))
@@ -243,4 +253,3 @@ class TranslationCallBridge:
             await self.ios_ws.send_text(message)
         except Exception:
             pass
-

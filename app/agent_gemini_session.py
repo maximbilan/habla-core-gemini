@@ -9,7 +9,6 @@ from typing import Awaitable, Callable
 
 from app.config import (
     GEMINI_RECONNECT_BACKOFF_SECONDS,
-    GEMINI_VOICE_NAME,
     GOOGLE_API_KEY,
     GOOGLE_CLOUD_LOCATION,
     GOOGLE_CLOUD_PROJECT,
@@ -61,6 +60,7 @@ class AgentGeminiSession:
         session_id: str,
         system_prompt: str,
         target_language_code: str,
+        voice_name: str,
         on_audio_output: Callable[[bytes], Awaitable[None]],
         on_transcript: Callable[[str, str, bool], Awaitable[None]],
         on_agent_status: Callable[[str], Awaitable[None]],
@@ -72,6 +72,7 @@ class AgentGeminiSession:
         self.session_id = session_id
         self.system_prompt = system_prompt
         self.target_language_code = target_language_code
+        self.voice_name = voice_name
         self._model = resolve_gemini_live_model()
 
         self._on_audio_output = on_audio_output
@@ -680,7 +681,7 @@ class AgentGeminiSession:
                 "language_code": self.target_language_code,
                 "voice_config": {
                     "prebuilt_voice_config": {
-                        "voice_name": GEMINI_VOICE_NAME,
+                        "voice_name": self.voice_name,
                     }
                 },
             },

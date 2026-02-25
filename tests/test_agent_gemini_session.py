@@ -345,6 +345,7 @@ def test_live_config_uses_single_audio_response_modality() -> None:
     session = object.__new__(AgentGeminiSession)
     session.system_prompt = "prompt"
     session.target_language_code = "es-US"
+    session.voice_name = "Aoede"
 
     config = session._build_live_config()
 
