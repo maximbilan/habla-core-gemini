@@ -478,8 +478,14 @@ class AgentGeminiSession:
 
         current_word_count = len(current_norm.split())
         incoming_word_count = len(incoming_norm.split())
-        # Prefer richer follow-up text over very short/ambiguous fragments.
-        if current_word_count <= 2 and incoming_word_count >= 6:
+        # Prefer richer follow-up text over very short/ambiguous question fragments.
+        # Keep short greetings (for example "Good morning.") instead of replacing them.
+        if (
+            current_word_count <= 2
+            and incoming_word_count >= 6
+            and current.strip().endswith("?")
+            and incoming[:1].isupper()
+        ):
             return incoming
 
         if incoming_norm == current_norm:

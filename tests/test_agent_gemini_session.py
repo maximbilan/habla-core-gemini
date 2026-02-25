@@ -283,6 +283,18 @@ def test_agent_fragments_keep_leading_context_when_split() -> None:
     assert "is that something you can help with?" in merged_lower
 
 
+def test_short_greeting_fragment_is_preserved_in_merged_turn() -> None:
+    session = object.__new__(AgentGeminiSession)
+    session._agent_turn_fragments = []
+
+    session._add_agent_fragment("Good morning.")
+    session._add_agent_fragment("to set up an order for two bottles of water per week.")
+    merged = session._build_agent_turn_text()
+
+    assert "good morning" in merged.lower()
+    assert "two bottles of water per week" in merged.lower()
+
+
 def test_live_config_uses_single_audio_response_modality() -> None:
     session = object.__new__(AgentGeminiSession)
     session.system_prompt = "prompt"
