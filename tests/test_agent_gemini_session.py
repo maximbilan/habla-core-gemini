@@ -184,3 +184,13 @@ def test_text_fallback_is_buffered_when_transcription_missing() -> None:
     asyncio.run(_run())
 
     assert transcripts == [("agent", "Claro, puedo ayudarle con ese pedido.", True)]
+
+
+def test_live_config_uses_single_audio_response_modality() -> None:
+    session = object.__new__(AgentGeminiSession)
+    session.system_prompt = "prompt"
+    session.target_language_code = "es-US"
+
+    config = session._build_live_config()
+
+    assert config["response_modalities"] == ["AUDIO"]
