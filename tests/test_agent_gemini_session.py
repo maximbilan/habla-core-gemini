@@ -186,6 +186,52 @@ def test_text_fallback_is_buffered_when_transcription_missing() -> None:
     assert transcripts == [("agent", "Claro, puedo ayudarle con ese pedido.", True)]
 
 
+def test_text_fallback_can_upgrade_sparse_transcription_candidate() -> None:
+    session, _, _ = _build_test_session()
+
+    async def _run() -> None:
+        seen: set[str] = set()
+        await session._ingest_transcription_candidate(
+            role="agent",
+            tx_obj=SimpleNamespace(text="possible?"),
+            seen_signatures=seen,
+        )
+        await session._ingest_text_candidate(
+            role="agent",
+            text="Yes, we can arrange two bottles per week for that address.",
+            seen_signatures=seen,
+        )
+
+    asyncio.run(_run())
+
+    assert (
+        session._pending_transcripts.get("agent")
+        == "Yes, we can arrange two bottles per week for that address."
+    )
+
+
+def test_text_fallback_is_ignored_if_same_text_already_final() -> None:
+    session, _, transcripts = _build_test_session()
+
+    async def _run() -> None:
+        seen: set[str] = set()
+        await session._ingest_transcription_candidate(
+            role="agent",
+            tx_obj=SimpleNamespace(text="Confirmed.", finished=True),
+            seen_signatures=seen,
+        )
+        await session._ingest_text_candidate(
+            role="agent",
+            text="Confirmed.",
+            seen_signatures=seen,
+        )
+
+    asyncio.run(_run())
+
+    assert transcripts == [("agent", "Confirmed.", True)]
+    assert session._pending_transcripts.get("agent") is None
+
+
 def test_live_config_uses_single_audio_response_modality() -> None:
     session = object.__new__(AgentGeminiSession)
     session.system_prompt = "prompt"
