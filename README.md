@@ -33,6 +33,7 @@ The iOS translation flow in `../habla-ios` is preserved:
    - `from` (optional)
    - `source_language`
    - `target_language`
+   - `voice_gender` (optional: `female` or `male`)
 2. Connect `WS /ws/{call_sid}`
 3. Send binary audio frames (`PCM16`, mono, `16 kHz`)
 4. Receive binary translated audio frames (`PCM16`, mono, resampled to `16 kHz`)
@@ -52,6 +53,7 @@ The iOS **agent mode** flow is also implemented:
    - `prompt`
    - `user_name`
    - `language`
+   - `voice_gender` (optional: `female` or `male`)
 2. Connect `WS /agent/ws/{call_sid}`
 3. Send control messages:
    - `{"type":"instruction","text":"..."}`
@@ -154,7 +156,7 @@ This repo includes `.github/workflows/deploy-main.yml`:
 - `HABLA_APP_BUNDLE_ID`
 
 Optional runtime tuning vars supported by workflow:
-- `GEMINI_VOICE_NAME`, `AGENT_TEXT_MODEL`
+- `GEMINI_VOICE_NAME`, `GEMINI_VOICE_NAME_FEMALE`, `GEMINI_VOICE_NAME_MALE`, `AGENT_TEXT_MODEL`
 - `DEFAULT_SOURCE_LANGUAGE`, `DEFAULT_TARGET_LANGUAGE`
 - `IOS_AUDIO_SAMPLE_RATE`, `GEMINI_AUDIO_SAMPLE_RATE`
 - `MAX_GEMINI_RECONNECT_ATTEMPTS`, `GEMINI_RECONNECT_BACKOFF_SECONDS`

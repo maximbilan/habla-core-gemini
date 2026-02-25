@@ -60,6 +60,8 @@ GEMINI_MODEL = os.getenv(
     "",
 )
 GEMINI_VOICE_NAME = os.getenv("GEMINI_VOICE_NAME", "Aoede")
+GEMINI_VOICE_NAME_FEMALE = os.getenv("GEMINI_VOICE_NAME_FEMALE", GEMINI_VOICE_NAME)
+GEMINI_VOICE_NAME_MALE = os.getenv("GEMINI_VOICE_NAME_MALE", GEMINI_VOICE_NAME)
 AGENT_TEXT_MODEL = os.getenv("AGENT_TEXT_MODEL", "gemini-2.5-flash")
 
 # Protocol/audio defaults

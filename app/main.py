@@ -21,6 +21,8 @@ from app.config import (
 from app.translation_call_bridge import TranslationCallBridge
 from app.language_support import (
     default_translation_languages,
+    normalize_voice_gender,
+    resolve_voice_name,
     resolve_supported_language,
     resolve_translation_languages,
     supported_languages_payload,
@@ -172,6 +174,7 @@ async def create_call(req: CallRequest) -> CallResponse:
             source_input,
             target_input,
         )
+        voice_gender = normalize_voice_gender(req.voice_gender)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -194,6 +197,7 @@ async def create_call(req: CallRequest) -> CallResponse:
         call_sid=call_sid,
         source_language=source_language,
         target_language=target_language,
+        voice_name=resolve_voice_name(voice_gender),
     )
     call_manager.attach_bridge(call_sid, state.bridge)
 
@@ -342,6 +346,10 @@ async def create_agent_call(req: AgentCallRequest) -> AgentCallResponse:
     language = resolve_supported_language(req.language)
     if not language:
         raise HTTPException(status_code=422, detail=f"Unsupported language '{req.language}'")
+    try:
+        voice_gender = normalize_voice_gender(req.voice_gender)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     call_sid, caller_id = initiate_agent_outbound_call(req.to, req.from_)
 
@@ -353,6 +361,7 @@ async def create_agent_call(req: AgentCallRequest) -> AgentCallResponse:
             prompt=req.prompt,
             user_name=req.user_name,
             language=language.code,
+            voice_name=resolve_voice_name(voice_gender),
         ),
     )
 

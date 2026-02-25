@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.config import DEFAULT_SOURCE_LANGUAGE, DEFAULT_TARGET_LANGUAGE, GEMINI_VOICE_NAME
+from app.config import (
+    DEFAULT_SOURCE_LANGUAGE,
+    DEFAULT_TARGET_LANGUAGE,
+    GEMINI_VOICE_NAME,
+    GEMINI_VOICE_NAME_FEMALE,
+    GEMINI_VOICE_NAME_MALE,
+)
 
 
 @dataclass(frozen=True)
@@ -41,6 +47,13 @@ _ALIAS_TO_CANONICAL = {
     "it": "it-IT",
     "pt": "pt-BR",
     "hi": "hi-IN",
+}
+
+VOICE_GENDER_FEMALE = "female"
+VOICE_GENDER_MALE = "male"
+SUPPORTED_VOICE_GENDERS = {
+    VOICE_GENDER_FEMALE,
+    VOICE_GENDER_MALE,
 }
 
 _BY_CANONICAL = {
@@ -100,6 +113,29 @@ def supported_languages_payload() -> list[dict[str, str]]:
         }
         for lang in SUPPORTED_LANGUAGES
     ]
+
+
+def normalize_voice_gender(voice_gender: str | None) -> str | None:
+    if voice_gender is None:
+        return None
+
+    normalized = voice_gender.strip().lower()
+    if not normalized:
+        return None
+
+    if normalized not in SUPPORTED_VOICE_GENDERS:
+        raise ValueError("voice_gender must be either 'female' or 'male'")
+
+    return normalized
+
+
+def resolve_voice_name(voice_gender: str | None) -> str:
+    normalized = normalize_voice_gender(voice_gender)
+    if normalized == VOICE_GENDER_FEMALE:
+        return GEMINI_VOICE_NAME_FEMALE
+    if normalized == VOICE_GENDER_MALE:
+        return GEMINI_VOICE_NAME_MALE
+    return GEMINI_VOICE_NAME
 
 
 def default_translation_languages() -> tuple[str, str]:

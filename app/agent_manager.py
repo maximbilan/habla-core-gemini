@@ -26,6 +26,7 @@ from app.config import (
     AGENT_TRANSCRIPT_DEDUPE_SECONDS,
     DEFAULT_TARGET_LANGUAGE,
     GEMINI_AUDIO_SAMPLE_RATE,
+    GEMINI_VOICE_NAME,
 )
 from app.language_support import resolve_supported_language
 from app.twilio_client import end_twilio_call
@@ -45,6 +46,7 @@ class AgentCallConfig:
     prompt: str
     user_name: str
     language: str = DEFAULT_TARGET_LANGUAGE
+    voice_name: str = GEMINI_VOICE_NAME
 
 
 class AgentCallManager:
@@ -296,6 +298,7 @@ class AgentCallManager:
                 session_id=f"agent-{self.call_sid}",
                 system_prompt=system_prompt,
                 target_language_code=self._callee_language.code,
+                voice_name=self.config.voice_name,
                 on_audio_output=self.handle_gemini_audio,
                 on_transcript=self.handle_transcript,
                 on_agent_status=self.handle_agent_status,

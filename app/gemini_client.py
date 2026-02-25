@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from app.config import (
     AUDIO_QUEUE_MAX_CHUNKS,
     GEMINI_RECONNECT_BACKOFF_SECONDS,
-    GEMINI_VOICE_NAME,
     GOOGLE_API_KEY,
     GOOGLE_CLOUD_LOCATION,
     GOOGLE_CLOUD_PROJECT,
@@ -53,12 +52,14 @@ class GeminiLiveBridge:
         call_sid: str,
         source_language: str,
         target_language: str,
+        voice_name: str,
     ) -> None:
         validate_runtime_configuration()
 
         self.call_sid = call_sid
         self.source_language = source_language
         self.target_language = target_language
+        self.voice_name = voice_name
         self._model = resolve_gemini_live_model()
 
         self._audio_queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=AUDIO_QUEUE_MAX_CHUNKS)
@@ -176,7 +177,7 @@ class GeminiLiveBridge:
                 "language_code": self.target_language,
                 "voice_config": {
                     "prebuilt_voice_config": {
-                        "voice_name": GEMINI_VOICE_NAME,
+                        "voice_name": self.voice_name,
                     }
                 },
             },
