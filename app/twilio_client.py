@@ -39,16 +39,16 @@ def _ws_base_url() -> str:
     return PUBLIC_URL.replace("https://", "wss://").replace("http://", "ws://")
 
 
-def _agent_webhook_url(path_call_sid: str = "pending") -> str:
-    return f"{PUBLIC_URL}/agent/twilio/webhook/{path_call_sid}"
+def _agent_webhook_url() -> str:
+    return f"{PUBLIC_URL}/agent/twilio/webhook/pending"
 
 
-def _translation_webhook_url(path_call_sid: str = "pending") -> str:
-    return f"{PUBLIC_URL}/twilio/webhook/{path_call_sid}"
+def _translation_webhook_url() -> str:
+    return f"{PUBLIC_URL}/twilio/webhook/pending"
 
 
-def _translation_status_callback_url(path_call_sid: str = "pending") -> str:
-    return f"{PUBLIC_URL}/twilio/status/{path_call_sid}"
+def _translation_status_callback_url() -> str:
+    return f"{PUBLIC_URL}/twilio/status/pending"
 
 
 def generate_translation_media_stream_twiml(call_sid: str) -> str:
@@ -100,7 +100,7 @@ def initiate_agent_outbound_call(to_number: str, from_number: str | None = None)
         call = client.calls.create(
             to=to_number,
             from_=caller_id,
-            url=_agent_webhook_url("pending"),
+            url=_agent_webhook_url(),
             method="POST",
         )
     except TwilioRestException as exc:
@@ -125,9 +125,9 @@ def initiate_translation_outbound_call(to_number: str, from_number: str | None =
         call = client.calls.create(
             to=to_number,
             from_=caller_id,
-            url=_translation_webhook_url("pending"),
+            url=_translation_webhook_url(),
             method="POST",
-            status_callback=_translation_status_callback_url("pending"),
+            status_callback=_translation_status_callback_url(),
             status_callback_method="POST",
             status_callback_event=["initiated", "ringing", "answered", "completed"],
         )
