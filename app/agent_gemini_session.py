@@ -159,20 +159,7 @@ class AgentGeminiSession:
                 break
 
     async def _run_single_session(self) -> None:
-        config = {
-            "response_modalities": ["AUDIO", "TEXT"],
-            "system_instruction": self.system_prompt,
-            "speech_config": {
-                "language_code": self.target_language_code,
-                "voice_config": {
-                    "prebuilt_voice_config": {
-                        "voice_name": GEMINI_VOICE_NAME,
-                    }
-                },
-            },
-            "input_audio_transcription": {},
-            "output_audio_transcription": {},
-        }
+        config = self._build_live_config()
 
         logger.info("[%s] opening Gemini Live model %s", self.session_id, self._model)
         async with self._client.aio.live.connect(model=self._model, config=config) as session:
@@ -501,6 +488,23 @@ class AgentGeminiSession:
                 return
 
         raise RuntimeError("Gemini Live instruction API surface not available in current SDK version")
+
+    def _build_live_config(self) -> dict:
+        return {
+            # Native audio Live model currently accepts at most one response modality.
+            "response_modalities": ["AUDIO"],
+            "system_instruction": self.system_prompt,
+            "speech_config": {
+                "language_code": self.target_language_code,
+                "voice_config": {
+                    "prebuilt_voice_config": {
+                        "voice_name": GEMINI_VOICE_NAME,
+                    }
+                },
+            },
+            "input_audio_transcription": {},
+            "output_audio_transcription": {},
+        }
 
     async def _emit_status(self, status: str) -> None:
         if status == self._last_status:
