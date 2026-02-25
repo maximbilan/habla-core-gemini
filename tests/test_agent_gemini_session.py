@@ -9,6 +9,7 @@ from app.agent_gemini_session import AgentGeminiSession
 def _build_test_session() -> tuple[AgentGeminiSession, list[str], list[tuple[str, str, bool]]]:
     session = object.__new__(AgentGeminiSession)
     session._pending_transcripts = {}
+    session._agent_turn_fragments = []
     session._last_status = ""
 
     statuses: list[str] = []
@@ -102,6 +103,7 @@ def test_receiver_loop_continues_across_turn_boundaries() -> None:
     session = object.__new__(AgentGeminiSession)
     session._stop_requested = False
     session._pending_transcripts = {}
+    session._agent_turn_fragments = []
     session._last_status = ""
 
     audio_events: list[bytes] = []
@@ -251,6 +253,18 @@ def test_agent_final_transcript_is_emitted_on_boundary_not_immediately() -> None
     asyncio.run(_run())
 
     assert transcripts == [("agent", "Possible?", True)]
+
+
+def test_agent_fragments_merge_into_single_turn_text() -> None:
+    session = object.__new__(AgentGeminiSession)
+    session._agent_turn_fragments = []
+
+    session._add_agent_fragment("Possible?")
+    session._add_agent_fragment("Yes, it is possible")
+    session._add_agent_fragment("we can do two bottles per week")
+    merged = session._build_agent_turn_text()
+
+    assert "two bottles per week" in merged.lower()
 
 
 def test_live_config_uses_single_audio_response_modality() -> None:
