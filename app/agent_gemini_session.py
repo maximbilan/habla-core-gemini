@@ -74,6 +74,7 @@ class AgentGeminiSession:
         self._stop_requested = False
         self._last_status = ""
         self._pending_transcripts: dict[str, str] = {}
+        self._agent_turn_fragments: list[str] = []
 
         if using_vertex_ai():
             self._client = genai.Client(
@@ -164,6 +165,7 @@ class AgentGeminiSession:
         logger.info("[%s] opening Gemini Live model %s", self.session_id, self._model)
         async with self._client.aio.live.connect(model=self._model, config=config) as session:
             self._pending_transcripts.clear()
+            self._agent_turn_fragments.clear()
             sender_task = asyncio.create_task(self._sender_loop(session))
             receiver_task = asyncio.create_task(self._receiver_loop(session))
             tasks = {sender_task, receiver_task}
@@ -228,10 +230,10 @@ class AgentGeminiSession:
 
                     server_content = getattr(message, "server_content", None)
                     turn_complete = False
-                    waiting_for_input = False
                     if server_content:
                         if getattr(server_content, "interrupted", False):
                             self._pending_transcripts.pop("agent", None)
+                            self._agent_turn_fragments.clear()
                             await self._on_interrupted()
                             await self._emit_status("listening")
 
@@ -247,7 +249,6 @@ class AgentGeminiSession:
                         )
 
                         turn_complete = bool(getattr(server_content, "turn_complete", False))
-                        waiting_for_input = bool(getattr(server_content, "waiting_for_input", False))
 
                     # Some SDK variants expose transcriptions directly on the message object.
                     await self._ingest_transcription_candidate(
@@ -268,7 +269,7 @@ class AgentGeminiSession:
                         seen_signatures=seen_transcript_signatures,
                     )
 
-                    if turn_complete or waiting_for_input:
+                    if turn_complete:
                         await self._flush_all_pending_transcripts()
                         await self._emit_status("listening")
 
@@ -317,10 +318,8 @@ class AgentGeminiSession:
         # Match the old backend behavior more closely: emit agent transcript as
         # turn-level text (at turn boundary), not per-fragment updates.
         if role == "agent":
-            self._pending_transcripts[role] = self._coalesce_partial_transcript(
-                previous=self._pending_transcripts.get(role),
-                incoming=cleaned,
-            )
+            self._add_agent_fragment(cleaned)
+            self._pending_transcripts[role] = self._build_agent_turn_text()
             return
 
         if is_final is True:
@@ -358,13 +357,25 @@ class AgentGeminiSession:
             return
         seen_signatures.add(signature)
 
+        if role == "agent":
+            self._add_agent_fragment(cleaned)
+            self._pending_transcripts[role] = self._build_agent_turn_text()
+            return
+
         self._pending_transcripts[role] = self._coalesce_partial_transcript(
             previous=self._pending_transcripts.get(role),
             incoming=cleaned,
         )
 
     async def _flush_pending_transcript(self, *, role: str) -> None:
-        pending = self._pending_transcripts.pop(role, None)
+        if role == "agent":
+            pending = self._build_agent_turn_text()
+            fragments = getattr(self, "_agent_turn_fragments", None)
+            if fragments is not None:
+                fragments.clear()
+            self._pending_transcripts.pop(role, None)
+        else:
+            pending = self._pending_transcripts.pop(role, None)
         if not pending:
             return
         await self._emit_final_transcript(role=role, text=pending)
@@ -422,6 +433,75 @@ class AgentGeminiSession:
             return incoming
 
         return previous
+
+    def _add_agent_fragment(self, fragment: str) -> None:
+        if not hasattr(self, "_agent_turn_fragments"):
+            self._agent_turn_fragments = []
+
+        cleaned = " ".join(fragment.strip().split())
+        if not cleaned:
+            return
+
+        normalized = cleaned.lower()
+        if any(normalized == existing.lower() for existing in self._agent_turn_fragments):
+            return
+
+        if any(normalized in existing.lower() for existing in self._agent_turn_fragments):
+            return
+
+        # Replace shorter fragment if new one subsumes it.
+        retained: list[str] = []
+        for existing in self._agent_turn_fragments:
+            if existing.lower() in normalized and len(existing) < len(cleaned):
+                continue
+            retained.append(existing)
+        retained.append(cleaned)
+        self._agent_turn_fragments = retained[-12:]
+
+    def _build_agent_turn_text(self) -> str:
+        fragments = getattr(self, "_agent_turn_fragments", [])
+        if not fragments:
+            return ""
+
+        best = max(fragments, key=lambda item: len(item))
+        best_words = len(best.split())
+        if best_words >= 6:
+            return best
+
+        merged = fragments[0]
+        for fragment in fragments[1:]:
+            merged = self._merge_fragment_text(merged, fragment)
+        return merged
+
+    def _merge_fragment_text(self, left: str, right: str) -> str:
+        if not left:
+            return right
+        if not right:
+            return left
+
+        left_tokens = left.split()
+        right_tokens = right.split()
+        if not left_tokens or not right_tokens:
+            return left if len(left) >= len(right) else right
+
+        left_norm = [token.lower() for token in left_tokens]
+        right_norm = [token.lower() for token in right_tokens]
+
+        max_overlap = min(len(left_norm), len(right_norm), 6)
+        overlap = 0
+        for size in range(max_overlap, 0, -1):
+            if left_norm[-size:] == right_norm[:size]:
+                overlap = size
+                break
+
+        if overlap > 0:
+            combined_tokens = left_tokens + right_tokens[overlap:]
+            return " ".join(combined_tokens)
+
+        if right_norm[-1:] == left_norm[:1]:
+            return right
+
+        return f"{left} {right}"
 
     async def _send_instruction(self, session, instruction: str) -> None:
         await self._emit_status("thinking")
