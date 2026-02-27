@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import urllib.parse
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from twilio.base.exceptions import TwilioRestException
 
 from app.twilio_client import get_twilio_client
+from app.caller_id_ownership_client import (
+    OwnershipServiceError,
+    claim_sid,
+    delete_claim,
+    get_claim,
+    list_claimed_sids,
+)
+from app.request_auth import require_device_id
 
 router = APIRouter(prefix="/caller-id", tags=["caller-id"])
 
@@ -64,7 +72,10 @@ def _twilio_error_message(exc: Exception) -> str:
 
 
 @router.post("/verify/start", response_model=CallerIdVerifyResponse)
-async def start_verification(request: CallerIdVerifyRequest):
+async def start_verification(
+    request: CallerIdVerifyRequest,
+    device_id: str = Depends(require_device_id),
+):
     try:
         client = get_twilio_client()
     except ValueError as exc:
@@ -73,6 +84,22 @@ async def start_verification(request: CallerIdVerifyRequest):
     try:
         existing = client.outgoing_caller_ids.list(phone_number=request.phone_number)
         if existing:
+            sid = existing[0].sid
+            try:
+                claimed = claim_sid(sid=sid, phone_number=request.phone_number, device_id=device_id)
+            except OwnershipServiceError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+            if not claimed:
+                return CallerIdVerifyResponse(
+                    status="error",
+                    phone_number=request.phone_number,
+                    message=(
+                        "This phone number is already linked to another device. "
+                        "Verify a different number on this device."
+                    ),
+                    note=SPAIN_DELIVERABILITY_NOTE,
+                )
             return CallerIdVerifyResponse(
                 status="already_verified",
                 phone_number=request.phone_number,
@@ -100,7 +127,10 @@ async def start_verification(request: CallerIdVerifyRequest):
 
 
 @router.get("/verify/status/{phone_number:path}", response_model=CallerIdStatusResponse)
-async def verification_status(phone_number: str):
+async def verification_status(
+    phone_number: str,
+    device_id: str = Depends(require_device_id),
+):
     try:
         client = get_twilio_client()
     except ValueError as exc:
@@ -115,11 +145,31 @@ async def verification_status(phone_number: str):
 
     if existing:
         first = existing[0]
+        sid = getattr(first, "sid", None)
+        if not sid:
+            return CallerIdStatusResponse(
+                phone_number=decoded,
+                verified=False,
+                note=SPAIN_DELIVERABILITY_NOTE,
+            )
+
+        try:
+            claimed = claim_sid(sid=sid, phone_number=decoded, device_id=device_id)
+        except OwnershipServiceError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        if not claimed:
+            return CallerIdStatusResponse(
+                phone_number=decoded,
+                verified=False,
+                note=SPAIN_DELIVERABILITY_NOTE,
+            )
+
         return CallerIdStatusResponse(
             phone_number=decoded,
             verified=True,
             friendly_name=getattr(first, "friendly_name", None),
-            sid=getattr(first, "sid", None),
+            sid=sid,
             note=SPAIN_DELIVERABILITY_NOTE,
         )
 
@@ -131,11 +181,16 @@ async def verification_status(phone_number: str):
 
 
 @router.get("/list", response_model=CallerIdListResponse)
-async def list_caller_ids():
+async def list_caller_ids(device_id: str = Depends(require_device_id)):
     try:
         client = get_twilio_client()
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    try:
+        owned_sids = list_claimed_sids(device_id)
+    except OwnershipServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     try:
         caller_ids = client.outgoing_caller_ids.list()
@@ -151,17 +206,29 @@ async def list_caller_ids():
                 date_created=cid.date_created.isoformat() if cid.date_created else None,
             )
             for cid in caller_ids
+            if cid.sid in owned_sids
         ],
         note=SPAIN_DELIVERABILITY_NOTE,
     )
 
 
 @router.delete("/{sid}", response_model=CallerIdDeleteResponse)
-async def delete_caller_id(sid: str):
+async def delete_caller_id(
+    sid: str,
+    device_id: str = Depends(require_device_id),
+):
     try:
         client = get_twilio_client()
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    try:
+        claim = get_claim(sid)
+    except OwnershipServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if not claim or claim.device_id != device_id:
+        raise HTTPException(status_code=404, detail="Caller ID not found")
 
     try:
         deleted = client.outgoing_caller_ids(sid).delete()
@@ -170,5 +237,10 @@ async def delete_caller_id(sid: str):
 
     if not deleted:
         raise HTTPException(status_code=404, detail="Caller ID not found")
+
+    try:
+        delete_claim(sid=sid, device_id=device_id)
+    except OwnershipServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return CallerIdDeleteResponse(status="deleted", sid=sid)
