@@ -104,12 +104,20 @@ fi
 
 add_env_var "PUBLIC_URL" "${PUBLIC_URL}"
 add_env_var "HABLA_APP_BUNDLE_ID" "${HABLA_APP_BUNDLE_ID:-}"
+add_env_var "HABLA_ACCOUNTS_BASE_URL" "${HABLA_ACCOUNTS_BASE_URL:-}"
+add_env_var "HABLA_ACCOUNTS_TIMEOUT_SECONDS" "${HABLA_ACCOUNTS_TIMEOUT_SECONDS:-}"
 add_env_var "TWILIO_FROM_NUMBER" "${TWILIO_FROM_NUMBER:-}"
 
 if prefer_secret_ref "${SECRET_HABLA_SECRET:-}"; then
   add_secret "HABLA_SECRET" "${SECRET_HABLA_SECRET:-}"
 else
   add_env_var "HABLA_SECRET" "${HABLA_SECRET:-}"
+fi
+
+if prefer_secret_ref "${SECRET_HABLA_ACCOUNTS_SERVICE_TOKEN:-}"; then
+  add_secret "HABLA_ACCOUNTS_SERVICE_TOKEN" "${SECRET_HABLA_ACCOUNTS_SERVICE_TOKEN:-}"
+else
+  add_env_var "HABLA_ACCOUNTS_SERVICE_TOKEN" "${HABLA_ACCOUNTS_SERVICE_TOKEN:-}"
 fi
 
 if prefer_secret_ref "${SECRET_TWILIO_ACCOUNT_SID:-}"; then

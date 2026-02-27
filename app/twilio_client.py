@@ -19,6 +19,7 @@ from app.config import (
     validate_twilio_client_configuration,
     validate_twilio_configuration,
 )
+from app.caller_id_ownership_client import OwnershipServiceError, get_claim
 
 logger = logging.getLogger(__name__)
 
@@ -69,9 +70,19 @@ def generate_agent_media_stream_twiml(call_sid: str) -> str:
     return str(response)
 
 
-def _resolve_outbound_caller_id(client: Client, from_number: str | None) -> str:
+def _resolve_outbound_caller_id(
+    client: Client,
+    from_number: str | None,
+    device_id: str | None = None,
+) -> str:
     if not from_number:
         return TWILIO_FROM_NUMBER
+
+    if not device_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Missing X-Habla-Device-ID header for custom caller ID",
+        )
 
     try:
         existing = client.outgoing_caller_ids.list(phone_number=from_number)
@@ -86,15 +97,37 @@ def _resolve_outbound_caller_id(client: Client, from_number: str | None) -> str:
                 "Verify it first in Caller ID settings."
             ),
         )
+
+    sid = getattr(existing[0], "sid", None)
+    if not sid:
+        raise HTTPException(status_code=400, detail="Caller ID SID is missing")
+
+    try:
+        claim = get_claim(sid)
+    except OwnershipServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if not claim or claim.device_id != device_id:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Phone number {from_number} is not available on this device. "
+                "Verify it on this device first in Caller ID settings."
+            ),
+        )
     return from_number
 
 
-def initiate_agent_outbound_call(to_number: str, from_number: str | None = None) -> tuple[str, str]:
+def initiate_agent_outbound_call(
+    to_number: str,
+    from_number: str | None = None,
+    device_id: str | None = None,
+) -> tuple[str, str]:
     try:
         client = get_twilio_client()
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-    caller_id = _resolve_outbound_caller_id(client, from_number)
+    caller_id = _resolve_outbound_caller_id(client, from_number, device_id)
 
     try:
         call = client.calls.create(
@@ -113,13 +146,17 @@ def initiate_agent_outbound_call(to_number: str, from_number: str | None = None)
     return call.sid, caller_id
 
 
-def initiate_translation_outbound_call(to_number: str, from_number: str | None = None) -> tuple[str, str]:
+def initiate_translation_outbound_call(
+    to_number: str,
+    from_number: str | None = None,
+    device_id: str | None = None,
+) -> tuple[str, str]:
     validate_twilio_configuration()
     try:
         client = get_twilio_client()
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-    caller_id = _resolve_outbound_caller_id(client, from_number)
+    caller_id = _resolve_outbound_caller_id(client, from_number, device_id)
 
     try:
         call = client.calls.create(

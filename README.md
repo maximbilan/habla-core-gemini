@@ -100,6 +100,7 @@ Pick one auth mode:
 - Vertex AI: set `GOOGLE_GENAI_USE_VERTEXAI=TRUE`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`
 
 For agent mode, set Twilio env vars from `.env.example` (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `PUBLIC_URL`).
+For caller-id ownership isolation, also set `HABLA_ACCOUNTS_BASE_URL` and `HABLA_ACCOUNTS_SERVICE_TOKEN`.
 
 ### 3) Run server
 
@@ -154,6 +155,7 @@ This repo includes `.github/workflows/deploy-main.yml`:
 - `TWILIO_FROM_NUMBER`
 - `TWILIO_ACCOUNT_SID` (or set `SECRET_TWILIO_ACCOUNT_SID` instead)
 - `HABLA_APP_BUNDLE_ID`
+- `HABLA_ACCOUNTS_BASE_URL`
 
 Optional runtime tuning vars supported by workflow:
 - `GEMINI_VOICE_NAME`, `GEMINI_VOICE_NAME_FEMALE`, `GEMINI_VOICE_NAME_MALE`, `AGENT_TEXT_MODEL`
@@ -162,6 +164,7 @@ Optional runtime tuning vars supported by workflow:
 - `MAX_GEMINI_RECONNECT_ATTEMPTS`, `GEMINI_RECONNECT_BACKOFF_SECONDS`
 - `AUDIO_QUEUE_MAX_CHUNKS`, `ENABLE_TEXT_EVENTS`
 - `AGENT_TRANSCRIPT_DEDUPE_SECONDS`, `AGENT_AUTO_END_DELAY_SECONDS`
+- `HABLA_ACCOUNTS_TIMEOUT_SECONDS`
 - `MIN_INSTANCES`, `TIMEOUT_SECONDS`, `SESSION_AFFINITY`, `ALLOW_UNAUTHENTICATED`
 
 ### 3) Secret Manager reference vars (recommended)
@@ -173,6 +176,7 @@ Set these as GitHub Repository Variables to secret references (not values):
 - `SECRET_TWILIO_API_SECRET` -> e.g. `twilio-api-secret:latest` (if API key auth is used)
 - `SECRET_GOOGLE_API_KEY` -> e.g. `google-api-key:latest` (only if `GOOGLE_GENAI_USE_VERTEXAI=FALSE`)
 - `SECRET_TWILIO_ACCOUNT_SID` -> optional, if you also keep Account SID in Secret Manager
+- `SECRET_HABLA_ACCOUNTS_SERVICE_TOKEN` -> e.g. `habla-accounts-service-token:latest`
 
 The workflow sets `USE_SECRET_MANAGER_SECRETS=TRUE`, so `deploy.sh` will bind these via Cloud Run `--set-secrets`.
 

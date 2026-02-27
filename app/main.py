@@ -39,6 +39,7 @@ from app.models import (
 from app.caller_id_router import router as caller_id_router
 from app.request_auth import (
     auth_enabled,
+    optional_device_id,
     require_authorized_request,
     require_authorized_websocket,
 )
@@ -165,7 +166,10 @@ async def translation_languages() -> TranslationLanguageListResponse:
     response_model=CallResponse,
     dependencies=[Depends(require_authorized_request)],
 )
-async def create_call(req: CallRequest) -> CallResponse:
+async def create_call(
+    req: CallRequest,
+    device_id: str | None = Depends(optional_device_id),
+) -> CallResponse:
     source_input = req.source_language or DEFAULT_SOURCE_LANGUAGE
     target_input = req.target_language or DEFAULT_TARGET_LANGUAGE
 
@@ -179,7 +183,11 @@ async def create_call(req: CallRequest) -> CallResponse:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     try:
-        call_sid, caller_id = initiate_translation_outbound_call(req.to, req.from_)
+        call_sid, caller_id = initiate_translation_outbound_call(
+            req.to,
+            req.from_,
+            device_id=device_id,
+        )
     except HTTPException:
         raise
     except Exception as exc:
@@ -342,7 +350,10 @@ async def twilio_status_webhook(call_sid: str, request: Request) -> dict[str, st
     response_model=AgentCallResponse,
     dependencies=[Depends(require_authorized_request)],
 )
-async def create_agent_call(req: AgentCallRequest) -> AgentCallResponse:
+async def create_agent_call(
+    req: AgentCallRequest,
+    device_id: str | None = Depends(optional_device_id),
+) -> AgentCallResponse:
     language = resolve_supported_language(req.language)
     if not language:
         raise HTTPException(status_code=422, detail=f"Unsupported language '{req.language}'")
@@ -351,7 +362,11 @@ async def create_agent_call(req: AgentCallRequest) -> AgentCallResponse:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    call_sid, caller_id = initiate_agent_outbound_call(req.to, req.from_)
+    call_sid, caller_id = initiate_agent_outbound_call(
+        req.to,
+        req.from_,
+        device_id=device_id,
+    )
 
     agent_calls.create(
         call_sid=call_sid,

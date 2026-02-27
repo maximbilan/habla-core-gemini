@@ -49,6 +49,11 @@ TWILIO_API_SECRET = os.getenv("TWILIO_API_SECRET", "")
 HABLA_SECRET = os.getenv("HABLA_SECRET", "")
 HABLA_APP_BUNDLE_ID = os.getenv("HABLA_APP_BUNDLE_ID", "com.maximbilan.habla-ios")
 
+# Shared caller-id ownership service
+HABLA_ACCOUNTS_BASE_URL = os.getenv("HABLA_ACCOUNTS_BASE_URL", "").strip()
+HABLA_ACCOUNTS_SERVICE_TOKEN = os.getenv("HABLA_ACCOUNTS_SERVICE_TOKEN", "").strip()
+HABLA_ACCOUNTS_TIMEOUT_SECONDS = _env_float("HABLA_ACCOUNTS_TIMEOUT_SECONDS", 5.0)
+
 # Gemini authentication and model
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
 GOOGLE_GENAI_USE_VERTEXAI = _env_bool("GOOGLE_GENAI_USE_VERTEXAI", False)
