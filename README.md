@@ -61,8 +61,8 @@ The iOS **agent mode** flow is also implemented:
 4. Receive events:
    - `{"type":"status","status":"ringing|connected|ended|failed"}`
    - `{"type":"agent_status","status":"listening|thinking|speaking"}`
-   - `{"type":"transcript","role":"agent|callee","text_es":"...","text_en":null,"timestamp":"..."}`
-   - `{"type":"transcript_update","role":"agent|callee","text_es":"...","text_en":"...","timestamp":"..."}`
+   - `{"type":"transcript","role":"agent|callee","text_original":"...","text_en":null,"timestamp":"..."}`
+   - `{"type":"transcript_update","role":"agent|callee","text_original":"...","text_en":"...","timestamp":"..."}`
 
 Twilio callbacks used by agent mode:
 
