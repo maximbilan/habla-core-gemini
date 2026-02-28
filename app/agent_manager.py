@@ -29,6 +29,7 @@ from app.config import (
     GEMINI_VOICE_NAME,
 )
 from app.language_support import resolve_supported_language
+from app.critical_info import CriticalInfoTracker
 from app.twilio_client import end_twilio_call
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,7 @@ class AgentCallManager:
         self._recent_agent_turns_normalized: list[str] = []
         self._last_runtime_coaching_monotonic = 0.0
         self._has_callee_uttered = False
+        self._critical_tracker = CriticalInfoTracker()
 
     def status_payload(self) -> dict:
         return {
@@ -93,6 +95,7 @@ class AgentCallManager:
                 }
                 for entry in self.transcript.entries
             ],
+            "verified_facts": self._critical_tracker.summary_facts(),
         }
 
     async def attach_ios_websocket(self, ws: WebSocket) -> None:
@@ -109,6 +112,8 @@ class AgentCallManager:
                     "timestamp": entry.timestamp,
                 }
             )
+
+        await self._send_verified_facts_summary()
 
     def detach_ios_websocket(self, ws: WebSocket) -> None:
         if self.ios_websocket is ws:
@@ -180,6 +185,8 @@ class AgentCallManager:
             except Exception as exc:
                 logger.warning("[%s] failed stopping Gemini session: %s", self.call_sid, exc)
 
+        await self._send_verified_facts_summary()
+
         await self._set_status("ended")
 
     async def handle_gemini_audio(self, audio_data: bytes) -> None:
@@ -223,6 +230,11 @@ class AgentCallManager:
             return
 
         entry = self.transcript.add_entry(role, cleaned)
+
+        await self._send_critical_confirmations(
+            self._critical_tracker.observe_text(role=role, text=cleaned)
+        )
+        await self._send_verified_facts_summary()
         await self._send_ios(
             {
                 "type": "transcript",
@@ -245,6 +257,14 @@ class AgentCallManager:
                     "timestamp": entry.timestamp,
                 }
             )
+
+            await self._send_critical_confirmations(
+                self._critical_tracker.observe_translation_pair(
+                    source_text=cleaned,
+                    translated_text=translated,
+                )
+            )
+            await self._send_verified_facts_summary()
 
         asyncio.create_task(_translate_and_emit())
 
@@ -328,6 +348,17 @@ class AgentCallManager:
             await self.ios_websocket.send_json(payload)
         except Exception:
             self.ios_websocket = None
+
+    async def _send_critical_confirmations(self, prompts) -> None:
+        for prompt in prompts:
+            await self._send_ios(prompt.to_payload())
+
+    async def _send_verified_facts_summary(self) -> None:
+        summary = self._critical_tracker.summary_payload()
+        facts = summary.get("facts", [])
+        if not facts:
+            return
+        await self._send_ios(summary)
 
     def _should_emit_transcript(self, role: str, text: str) -> bool:
         normalized = self._normalize_transcript(text)
