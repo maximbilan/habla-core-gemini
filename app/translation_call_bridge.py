@@ -299,6 +299,11 @@ class TranslationCallBridge:
         if cleaned == previous:
             return None
 
+        if previous and cleaned.startswith(previous):
+            growth = len(cleaned) - len(previous)
+            if growth < 12 and not cleaned.endswith((".", "!", "?")):
+                return None
+
         self._last_emitted_text_by_role[role] = cleaned
         return cleaned
 
