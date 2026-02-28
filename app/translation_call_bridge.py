@@ -18,6 +18,7 @@ from app.audio_utils import (
 )
 from app.config import ENABLE_TEXT_EVENTS, GEMINI_AUDIO_SAMPLE_RATE, IOS_AUDIO_SAMPLE_RATE
 from app.gemini_client import GeminiEvent, GeminiLiveBridge
+from app.critical_info import CriticalInfoTracker
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,9 @@ class TranslationCallBridge:
         self._b_target_to_source: GeminiLiveBridge | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._closed = False
+        self._critical_tracker = CriticalInfoTracker()
+        self._pending_source_text_a = ""
+        self._pending_source_text_b = ""
 
     async def start_session_a(self, ios_ws: WebSocket) -> None:
         """Start source->target session (iOS mic -> Twilio speaker)."""
@@ -110,6 +114,8 @@ class TranslationCallBridge:
         if self._closed:
             return
         self._closed = True
+
+        await self._emit_verified_summary()
 
         for task in self._tasks:
             if not task.done():
@@ -183,17 +189,40 @@ class TranslationCallBridge:
             )
             return
 
+        if event.kind == "input_transcription" and event.text:
+            self._pending_source_text_a = event.text
+            await self._emit_critical_confirmations(
+                self._critical_tracker.observe_text(role="session_a_input", text=event.text)
+            )
+            await self._emit_verified_summary()
+            return
+
+        if event.kind == "output_transcription" and event.text:
+            await self._emit_critical_confirmations(
+                self._critical_tracker.observe_text(role="session_a_output", text=event.text)
+            )
+            await self._emit_verified_summary()
+            if self._pending_source_text_a:
+                await self._emit_critical_confirmations(
+                    self._critical_tracker.observe_translation_pair(
+                        source_text=self._pending_source_text_a,
+                        translated_text=event.text,
+                    )
+                )
+                self._pending_source_text_a = ""
+
+            if ENABLE_TEXT_EVENTS:
+                await self._send_ios_text(
+                    _json_message({"type": "translation", "text": event.text, "is_final": True})
+                )
+            return
+
         if not ENABLE_TEXT_EVENTS:
             return
 
         if event.kind == "status" and event.detail:
             await self._send_ios_text(
                 _json_message({"type": "status", "status": f"a:{event.detail}"})
-            )
-        elif event.kind == "output_transcription" and event.text:
-            # Session A output is what Twilio callee hears.
-            await self._send_ios_text(
-                _json_message({"type": "translation", "text": event.text, "is_final": True})
             )
 
     async def _forward_b_event(self, event: GeminiEvent) -> None:
@@ -224,6 +253,34 @@ class TranslationCallBridge:
             )
             return
 
+        if event.kind == "input_transcription" and event.text:
+            self._pending_source_text_b = event.text
+            await self._emit_critical_confirmations(
+                self._critical_tracker.observe_text(role="session_b_input", text=event.text)
+            )
+            await self._emit_verified_summary()
+            return
+
+        if event.kind == "output_transcription" and event.text:
+            await self._emit_critical_confirmations(
+                self._critical_tracker.observe_text(role="session_b_output", text=event.text)
+            )
+            await self._emit_verified_summary()
+            if self._pending_source_text_b:
+                await self._emit_critical_confirmations(
+                    self._critical_tracker.observe_translation_pair(
+                        source_text=self._pending_source_text_b,
+                        translated_text=event.text,
+                    )
+                )
+                self._pending_source_text_b = ""
+
+            if ENABLE_TEXT_EVENTS:
+                await self._send_ios_text(
+                    _json_message({"type": "transcription", "text": event.text, "is_final": True})
+                )
+            return
+
         if not ENABLE_TEXT_EVENTS:
             return
 
@@ -231,11 +288,17 @@ class TranslationCallBridge:
             await self._send_ios_text(
                 _json_message({"type": "status", "status": f"b:{event.detail}"})
             )
-        elif event.kind == "output_transcription" and event.text:
-            # Session B output is what iOS user hears in their source language.
-            await self._send_ios_text(
-                _json_message({"type": "transcription", "text": event.text, "is_final": True})
-            )
+
+    async def _emit_critical_confirmations(self, prompts) -> None:
+        for prompt in prompts:
+            await self._send_ios_text(_json_message(prompt.to_payload()))
+
+    async def _emit_verified_summary(self) -> None:
+        summary = self._critical_tracker.summary_payload()
+        facts = summary.get("facts", [])
+        if not facts:
+            return
+        await self._send_ios_text(_json_message(summary))
 
     async def _send_twilio_clear(self) -> None:
         if not self.twilio_ws or not self.twilio_stream_sid:
