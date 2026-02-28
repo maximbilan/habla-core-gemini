@@ -103,7 +103,7 @@ class AgentCallManager:
             "transcript": [
                 {
                     "role": entry.role,
-                    "text_es": entry.text_es,
+                    "text_original": entry.text_original,
                     "text_en": entry.text_en,
                     "timestamp": entry.timestamp,
                 }
@@ -122,7 +122,7 @@ class AgentCallManager:
                 {
                     "type": "transcript",
                     "role": entry.role,
-                    "text_es": entry.text_es,
+                    "text_original": entry.text_original,
                     "text_en": entry.text_en,
                     "timestamp": entry.timestamp,
                 }
@@ -265,7 +265,7 @@ class AgentCallManager:
             {
                 "type": "transcript",
                 "role": role,
-                "text_es": cleaned,
+                "text_original": cleaned,
                 "text_en": None,
                 "timestamp": entry.timestamp,
             }
@@ -279,7 +279,7 @@ class AgentCallManager:
                     {
                         "type": "transcript_update",
                         "role": role,
-                        "text_es": cleaned,
+                        "text_original": cleaned,
                         "text_en": translated,
                         "timestamp": entry.timestamp,
                     }
