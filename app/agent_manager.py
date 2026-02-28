@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import WebSocket
 
@@ -30,6 +30,7 @@ from app.config import (
 )
 from app.language_support import resolve_supported_language
 from app.critical_info import CriticalInfoTracker
+from app.goal_tracker import GoalTracker, normalize_goal_required_fields
 from app.twilio_client import end_twilio_call
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ RUNTIME_COACHING_COOLDOWN_SECONDS = 0.75
 MAX_RECENT_AGENT_TURNS = 6
 AGENT_REPETITION_WINDOW = 4
 AGENT_REPETITION_SIMILARITY_THRESHOLD = 0.84
+MAX_GOAL_FOLLOWUP_ATTEMPTS = 2
 
 
 @dataclass(slots=True)
@@ -48,6 +50,8 @@ class AgentCallConfig:
     user_name: str
     language: str = DEFAULT_TARGET_LANGUAGE
     voice_name: str = GEMINI_VOICE_NAME
+    goal_objective: str = ""
+    goal_required_fields: list[str] = field(default_factory=list)
 
 
 class AgentCallManager:
@@ -81,8 +85,16 @@ class AgentCallManager:
         self._last_runtime_coaching_monotonic = 0.0
         self._has_callee_uttered = False
         self._critical_tracker = CriticalInfoTracker()
+        self._goal_tracker = GoalTracker(
+            objective=config.goal_objective or config.prompt,
+            required_fields=normalize_goal_required_fields(config.goal_required_fields),
+        )
+        self._goal_followup_attempts = 0
+        self._last_goal_progress_signature = ""
+        self._goal_result_sent = False
 
     def status_payload(self) -> dict:
+        goal_result = self._goal_tracker.result_payload() if self._goal_tracker.enabled else None
         return {
             "call_sid": self.call_sid,
             "status": self.status,
@@ -96,6 +108,7 @@ class AgentCallManager:
                 for entry in self.transcript.entries
             ],
             "verified_facts": self._critical_tracker.summary_facts(),
+            "goal_result": goal_result,
         }
 
     async def attach_ios_websocket(self, ws: WebSocket) -> None:
@@ -114,6 +127,9 @@ class AgentCallManager:
             )
 
         await self._send_verified_facts_summary()
+        await self._send_goal_progress(force=True)
+        if self.status in {"ended", "failed"}:
+            await self._send_goal_result_summary(force=True)
 
     def detach_ios_websocket(self, ws: WebSocket) -> None:
         if self.ios_websocket is ws:
@@ -155,6 +171,9 @@ class AgentCallManager:
         )
 
     async def end_conversation(self, farewell_instruction: str) -> None:
+        if await self._request_goal_followup_if_needed():
+            return
+
         await self.inject_instruction(
             farewell_instruction or "Politely thank them, say goodbye, and end the call."
         )
@@ -186,6 +205,8 @@ class AgentCallManager:
                 logger.warning("[%s] failed stopping Gemini session: %s", self.call_sid, exc)
 
         await self._send_verified_facts_summary()
+        await self._send_goal_progress(force=True)
+        await self._send_goal_result_summary(force=True)
 
         await self._set_status("ended")
 
@@ -235,6 +256,8 @@ class AgentCallManager:
             self._critical_tracker.observe_text(role=role, text=cleaned)
         )
         await self._send_verified_facts_summary()
+        self._goal_tracker.observe_text(role=role, text=cleaned)
+        await self._send_goal_progress()
         await self._send_ios(
             {
                 "type": "transcript",
@@ -265,10 +288,17 @@ class AgentCallManager:
                 )
             )
             await self._send_verified_facts_summary()
+            self._goal_tracker.observe_translation_pair(
+                source_text=cleaned,
+                translated_text=translated,
+            )
+            await self._send_goal_progress()
 
         asyncio.create_task(_translate_and_emit())
 
         if role == "agent" and self._has_callee_uttered and self._should_auto_end_after_agent_turn(cleaned):
+            if await self._request_goal_followup_if_needed():
+                return
             self._schedule_auto_end_after_farewell()
 
     async def handle_agent_status(self, status: str) -> None:
@@ -312,6 +342,8 @@ class AgentCallManager:
                 user_name=self.config.user_name,
                 callee_language_code=self._callee_language.code,
                 callee_language_label=self._callee_language.label,
+                goal_objective=self.config.goal_objective,
+                goal_required_fields=self.config.goal_required_fields,
             )
 
             self.gemini_session = AgentGeminiSession(
@@ -360,6 +392,45 @@ class AgentCallManager:
             return
         await self._send_ios(summary)
 
+    async def _send_goal_progress(self, *, force: bool = False) -> None:
+        if not self._goal_tracker.enabled:
+            return
+
+        payload = self._goal_tracker.progress_payload()
+        signature = json.dumps(payload, sort_keys=True, ensure_ascii=True)
+        if not force and signature == self._last_goal_progress_signature:
+            return
+
+        self._last_goal_progress_signature = signature
+        await self._send_ios(payload)
+
+    async def _send_goal_result_summary(self, *, force: bool = False) -> None:
+        if not self._goal_tracker.enabled:
+            return
+        if self._goal_result_sent and not force:
+            return
+
+        payload = self._goal_tracker.result_payload()
+        await self._send_ios(payload)
+        self._goal_result_sent = True
+
+    async def _request_goal_followup_if_needed(self) -> bool:
+        if not self._goal_tracker.enabled:
+            return False
+        if self._goal_followup_attempts >= MAX_GOAL_FOLLOWUP_ATTEMPTS:
+            return False
+        if not self._goal_tracker.needs_follow_up():
+            return False
+
+        instruction = self._goal_tracker.build_follow_up_instruction()
+        if not instruction:
+            return False
+
+        self._goal_followup_attempts += 1
+        await self._inject_runtime_instruction(instruction, force=True)
+        await self._send_goal_progress(force=True)
+        return True
+
     def _should_emit_transcript(self, role: str, text: str) -> bool:
         normalized = self._normalize_transcript(text)
         if not normalized:
@@ -387,7 +458,7 @@ class AgentCallManager:
         normalized = re.sub(r"[^\w\s]", "", normalized)
         return normalized
 
-    async def _inject_runtime_instruction(self, instruction: str) -> None:
+    async def _inject_runtime_instruction(self, instruction: str, *, force: bool = False) -> None:
         if not instruction.strip():
             return
         if not self.gemini_session or not self.gemini_session.is_active:
@@ -395,7 +466,8 @@ class AgentCallManager:
 
         now = asyncio.get_running_loop().time()
         if (
-            self._last_runtime_coaching_monotonic > 0
+            not force
+            and self._last_runtime_coaching_monotonic > 0
             and now - self._last_runtime_coaching_monotonic < RUNTIME_COACHING_COOLDOWN_SECONDS
         ):
             return

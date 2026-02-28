@@ -36,6 +36,7 @@ from app.models import (
     EndCallResponse,
     TranslationLanguageListResponse,
 )
+from app.goal_tracker import normalize_goal_required_fields
 from app.caller_id_router import router as caller_id_router
 from app.request_auth import (
     auth_enabled,
@@ -136,6 +137,15 @@ def _map_twilio_call_status_to_internal(status: str | None) -> CallStatus | None
     if normalized in {"failed", "busy", "no-answer"}:
         return CallStatus.FAILED
     return None
+
+
+def _normalize_goal_schema(req: AgentCallRequest) -> tuple[str, list[str]]:
+    if not req.goal_schema:
+        return "", []
+
+    objective = (req.goal_schema.objective or "").strip() or (req.prompt or "").strip()
+    required_fields = normalize_goal_required_fields(req.goal_schema.required_fields)
+    return objective, required_fields
 
 
 @app.get("/")
@@ -361,6 +371,7 @@ async def create_agent_call(
         voice_gender = normalize_voice_gender(req.voice_gender)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    goal_objective, goal_required_fields = _normalize_goal_schema(req)
 
     call_sid, caller_id = initiate_agent_outbound_call(
         req.to,
@@ -377,6 +388,8 @@ async def create_agent_call(
             user_name=req.user_name,
             language=language.code,
             voice_name=resolve_voice_name(voice_gender),
+            goal_objective=goal_objective,
+            goal_required_fields=goal_required_fields,
         ),
     )
 
