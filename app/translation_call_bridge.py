@@ -54,6 +54,7 @@ class TranslationCallBridge:
         self._critical_tracker = CriticalInfoTracker()
         self._pending_source_text_a = ""
         self._pending_source_text_b = ""
+        self._last_emitted_text_by_role: dict[str, str] = {}
 
     async def start_session_a(self, ios_ws: WebSocket) -> None:
         """Start source->target session (iOS mic -> Twilio speaker)."""
@@ -190,30 +191,28 @@ class TranslationCallBridge:
             return
 
         if event.kind == "input_transcription" and event.text:
-            self._pending_source_text_a = event.text
-            await self._emit_critical_confirmations(
-                self._critical_tracker.observe_text(role="session_a_input", text=event.text)
-            )
-            await self._emit_verified_summary()
+            self._pending_source_text_a = " ".join(event.text.split()).strip()
             return
 
         if event.kind == "output_transcription" and event.text:
+            candidate = self._coalesce_text(role="session_a_output", text=event.text)
+            if not candidate:
+                return
             await self._emit_critical_confirmations(
-                self._critical_tracker.observe_text(role="session_a_output", text=event.text)
+                self._critical_tracker.observe_text(role="session_a_output", text=candidate)
             )
-            await self._emit_verified_summary()
             if self._pending_source_text_a:
                 await self._emit_critical_confirmations(
                     self._critical_tracker.observe_translation_pair(
                         source_text=self._pending_source_text_a,
-                        translated_text=event.text,
+                        translated_text=candidate,
                     )
                 )
                 self._pending_source_text_a = ""
 
             if ENABLE_TEXT_EVENTS:
                 await self._send_ios_text(
-                    _json_message({"type": "translation", "text": event.text, "is_final": True})
+                    _json_message({"type": "translation", "text": candidate, "is_final": True})
                 )
             return
 
@@ -254,30 +253,28 @@ class TranslationCallBridge:
             return
 
         if event.kind == "input_transcription" and event.text:
-            self._pending_source_text_b = event.text
-            await self._emit_critical_confirmations(
-                self._critical_tracker.observe_text(role="session_b_input", text=event.text)
-            )
-            await self._emit_verified_summary()
+            self._pending_source_text_b = " ".join(event.text.split()).strip()
             return
 
         if event.kind == "output_transcription" and event.text:
+            candidate = self._coalesce_text(role="session_b_output", text=event.text)
+            if not candidate:
+                return
             await self._emit_critical_confirmations(
-                self._critical_tracker.observe_text(role="session_b_output", text=event.text)
+                self._critical_tracker.observe_text(role="session_b_output", text=candidate)
             )
-            await self._emit_verified_summary()
             if self._pending_source_text_b:
                 await self._emit_critical_confirmations(
                     self._critical_tracker.observe_translation_pair(
                         source_text=self._pending_source_text_b,
-                        translated_text=event.text,
+                        translated_text=candidate,
                     )
                 )
                 self._pending_source_text_b = ""
 
             if ENABLE_TEXT_EVENTS:
                 await self._send_ios_text(
-                    _json_message({"type": "transcription", "text": event.text, "is_final": True})
+                    _json_message({"type": "transcription", "text": candidate, "is_final": True})
                 )
             return
 
@@ -292,6 +289,18 @@ class TranslationCallBridge:
     async def _emit_critical_confirmations(self, prompts) -> None:
         for prompt in prompts:
             await self._send_ios_text(_json_message(prompt.to_payload()))
+
+    def _coalesce_text(self, *, role: str, text: str) -> str | None:
+        cleaned = " ".join((text or "").split()).strip()
+        if not cleaned:
+            return None
+
+        previous = self._last_emitted_text_by_role.get(role, "")
+        if cleaned == previous:
+            return None
+
+        self._last_emitted_text_by_role[role] = cleaned
+        return cleaned
 
     async def _emit_verified_summary(self) -> None:
         summary = self._critical_tracker.summary_payload()
