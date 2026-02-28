@@ -90,8 +90,10 @@ class AgentCallManager:
             required_fields=normalize_goal_required_fields(config.goal_required_fields),
         )
         self._goal_followup_attempts = 0
+        self._last_goal_followup_signature = ""
         self._last_goal_progress_signature = ""
         self._goal_result_sent = False
+        self._translation_tasks: set[asyncio.Task] = set()
 
     def status_payload(self) -> dict:
         goal_result = self._goal_tracker.result_payload() if self._goal_tracker.enabled else None
@@ -204,6 +206,7 @@ class AgentCallManager:
             except Exception as exc:
                 logger.warning("[%s] failed stopping Gemini session: %s", self.call_sid, exc)
 
+        await self._wait_for_translation_tasks(timeout=1.2)
         await self._send_verified_facts_summary()
         await self._send_goal_progress(force=True)
         await self._send_goal_result_summary(force=True)
@@ -269,32 +272,35 @@ class AgentCallManager:
         )
 
         async def _translate_and_emit() -> None:
-            translated = await self.transcript.translate_to_english(cleaned)
-            entry.text_en = translated
-            await self._send_ios(
-                {
-                    "type": "transcript_update",
-                    "role": role,
-                    "text_es": cleaned,
-                    "text_en": translated,
-                    "timestamp": entry.timestamp,
-                }
-            )
+            try:
+                translated = await self.transcript.translate_to_english(cleaned)
+                entry.text_en = translated
+                await self._send_ios(
+                    {
+                        "type": "transcript_update",
+                        "role": role,
+                        "text_es": cleaned,
+                        "text_en": translated,
+                        "timestamp": entry.timestamp,
+                    }
+                )
 
-            await self._send_critical_confirmations(
-                self._critical_tracker.observe_translation_pair(
+                await self._send_critical_confirmations(
+                    self._critical_tracker.observe_translation_pair(
+                        source_text=cleaned,
+                        translated_text=translated,
+                    )
+                )
+                await self._send_verified_facts_summary()
+                self._goal_tracker.observe_translation_pair(
                     source_text=cleaned,
                     translated_text=translated,
                 )
-            )
-            await self._send_verified_facts_summary()
-            self._goal_tracker.observe_translation_pair(
-                source_text=cleaned,
-                translated_text=translated,
-            )
-            await self._send_goal_progress()
+                await self._send_goal_progress()
+            except Exception as exc:
+                logger.warning("[%s] translation failed: %s", self.call_sid, exc)
 
-        asyncio.create_task(_translate_and_emit())
+        self._track_translation_task(asyncio.create_task(_translate_and_emit()))
 
         if role == "agent" and self._has_callee_uttered and self._should_auto_end_after_agent_turn(cleaned):
             if await self._request_goal_followup_if_needed():
@@ -417,19 +423,40 @@ class AgentCallManager:
     async def _request_goal_followup_if_needed(self) -> bool:
         if not self._goal_tracker.enabled:
             return False
+        await self._wait_for_translation_tasks(timeout=0.6)
+
         if self._goal_followup_attempts >= MAX_GOAL_FOLLOWUP_ATTEMPTS:
             return False
         if not self._goal_tracker.needs_follow_up():
+            return False
+
+        missing_signature = "|".join(self._goal_tracker.missing_fields())
+        if self._last_goal_followup_signature == missing_signature:
             return False
 
         instruction = self._goal_tracker.build_follow_up_instruction()
         if not instruction:
             return False
 
+        self._last_goal_followup_signature = missing_signature
         self._goal_followup_attempts += 1
         await self._inject_runtime_instruction(instruction, force=True)
         await self._send_goal_progress(force=True)
         return True
+
+    def _track_translation_task(self, task: asyncio.Task) -> None:
+        self._translation_tasks.add(task)
+        task.add_done_callback(lambda done: self._translation_tasks.discard(done))
+
+    async def _wait_for_translation_tasks(self, *, timeout: float) -> None:
+        if not self._translation_tasks:
+            return
+        pending = [task for task in self._translation_tasks if not task.done()]
+        if not pending:
+            return
+        done, _ = await asyncio.wait(pending, timeout=timeout)
+        for task in done:
+            self._translation_tasks.discard(task)
 
     def _should_emit_transcript(self, role: str, text: str) -> bool:
         normalized = self._normalize_transcript(text)
