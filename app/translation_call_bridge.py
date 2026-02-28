@@ -22,6 +22,9 @@ from app.critical_info import CriticalInfoTracker
 
 logger = logging.getLogger(__name__)
 
+TEXT_EVENT_QUEUE_MAX_ITEMS = 128
+TEXT_EVENT_QUEUE_TIMEOUT = 0.2
+
 
 def _json_message(payload: dict[str, object]) -> str:
     return json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
@@ -55,6 +58,9 @@ class TranslationCallBridge:
         self._pending_source_text_a = ""
         self._pending_source_text_b = ""
         self._last_emitted_text_by_role: dict[str, str] = {}
+        self._text_event_queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue(
+            maxsize=TEXT_EVENT_QUEUE_MAX_ITEMS
+        )
 
     async def start_session_a(self, ios_ws: WebSocket) -> None:
         """Start source->target session (iOS mic -> Twilio speaker)."""
@@ -69,6 +75,7 @@ class TranslationCallBridge:
             voice_name=self.voice_name,
         )
         await self._a_source_to_target.start()
+        self._tasks.append(asyncio.create_task(self._process_text_events()))
         self._tasks.append(asyncio.create_task(self._route_a_to_twilio()))
         logger.info(
             "[%s] Translation session A started (%s -> %s)",
@@ -116,8 +123,6 @@ class TranslationCallBridge:
             return
         self._closed = True
 
-        await self._emit_verified_summary()
-
         for task in self._tasks:
             if not task.done():
                 task.cancel()
@@ -130,6 +135,12 @@ class TranslationCallBridge:
                     await bridge.close()
                 except Exception:
                     pass
+
+        while not self._text_event_queue.empty():
+            role, text = self._text_event_queue.get_nowait()
+            await self._handle_text_event(role=role, text=text)
+
+        await self._emit_verified_summary()
 
     async def _route_a_to_twilio(self) -> None:
         bridge = self._a_source_to_target
@@ -191,29 +202,11 @@ class TranslationCallBridge:
             return
 
         if event.kind == "input_transcription" and event.text:
-            self._pending_source_text_a = " ".join(event.text.split()).strip()
+            self._enqueue_text_event("session_a_input", event.text)
             return
 
         if event.kind == "output_transcription" and event.text:
-            candidate = self._coalesce_text(role="session_a_output", text=event.text)
-            if not candidate:
-                return
-            await self._emit_critical_confirmations(
-                self._critical_tracker.observe_text(role="session_a_output", text=candidate)
-            )
-            if self._pending_source_text_a:
-                await self._emit_critical_confirmations(
-                    self._critical_tracker.observe_translation_pair(
-                        source_text=self._pending_source_text_a,
-                        translated_text=candidate,
-                    )
-                )
-                self._pending_source_text_a = ""
-
-            if ENABLE_TEXT_EVENTS:
-                await self._send_ios_text(
-                    _json_message({"type": "translation", "text": candidate, "is_final": True})
-                )
+            self._enqueue_text_event("session_a_output", event.text)
             return
 
         if not ENABLE_TEXT_EVENTS:
@@ -253,29 +246,11 @@ class TranslationCallBridge:
             return
 
         if event.kind == "input_transcription" and event.text:
-            self._pending_source_text_b = " ".join(event.text.split()).strip()
+            self._enqueue_text_event("session_b_input", event.text)
             return
 
         if event.kind == "output_transcription" and event.text:
-            candidate = self._coalesce_text(role="session_b_output", text=event.text)
-            if not candidate:
-                return
-            await self._emit_critical_confirmations(
-                self._critical_tracker.observe_text(role="session_b_output", text=candidate)
-            )
-            if self._pending_source_text_b:
-                await self._emit_critical_confirmations(
-                    self._critical_tracker.observe_translation_pair(
-                        source_text=self._pending_source_text_b,
-                        translated_text=candidate,
-                    )
-                )
-                self._pending_source_text_b = ""
-
-            if ENABLE_TEXT_EVENTS:
-                await self._send_ios_text(
-                    _json_message({"type": "transcription", "text": candidate, "is_final": True})
-                )
+            self._enqueue_text_event("session_b_output", event.text)
             return
 
         if not ENABLE_TEXT_EVENTS:
@@ -289,6 +264,87 @@ class TranslationCallBridge:
     async def _emit_critical_confirmations(self, prompts) -> None:
         for prompt in prompts:
             await self._send_ios_text(_json_message(prompt.to_payload()))
+
+    async def _process_text_events(self) -> None:
+        try:
+            while not self._closed or not self._text_event_queue.empty():
+                item = await self._read_text_event()
+                if item is None:
+                    continue
+                role, text = item
+                await self._handle_text_event(role=role, text=text)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            logger.warning("[%s] text event worker failed: %s", self.call_sid, exc)
+
+    async def _handle_text_event(self, *, role: str, text: str) -> None:
+        if role == "session_a_input":
+            self._pending_source_text_a = text
+            return
+        if role == "session_b_input":
+            self._pending_source_text_b = text
+            return
+
+        candidate = self._coalesce_text(role=role, text=text)
+        if not candidate:
+            return
+
+        await self._emit_critical_confirmations(
+            self._critical_tracker.observe_text(role=role, text=candidate)
+        )
+
+        if role == "session_a_output":
+            if self._pending_source_text_a:
+                await self._emit_critical_confirmations(
+                    self._critical_tracker.observe_translation_pair(
+                        source_text=self._pending_source_text_a,
+                        translated_text=candidate,
+                    )
+                )
+                self._pending_source_text_a = ""
+            if ENABLE_TEXT_EVENTS:
+                await self._send_ios_text(
+                    _json_message({"type": "translation", "text": candidate, "is_final": True})
+                )
+            return
+
+        if role == "session_b_output":
+            if self._pending_source_text_b:
+                await self._emit_critical_confirmations(
+                    self._critical_tracker.observe_translation_pair(
+                        source_text=self._pending_source_text_b,
+                        translated_text=candidate,
+                    )
+                )
+                self._pending_source_text_b = ""
+            if ENABLE_TEXT_EVENTS:
+                await self._send_ios_text(
+                    _json_message({"type": "transcription", "text": candidate, "is_final": True})
+                )
+            return
+
+    async def _read_text_event(self) -> tuple[str, str] | None:
+        try:
+            return await asyncio.wait_for(self._text_event_queue.get(), timeout=TEXT_EVENT_QUEUE_TIMEOUT)
+        except asyncio.TimeoutError:
+            return None
+
+    def _enqueue_text_event(self, role: str, text: str) -> None:
+        cleaned = " ".join((text or "").split()).strip()
+        if not cleaned:
+            return
+        try:
+            self._text_event_queue.put_nowait((role, cleaned))
+        except asyncio.QueueFull:
+            try:
+                _ = self._text_event_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                self._text_event_queue.put_nowait((role, cleaned))
+            except asyncio.QueueFull:
+                pass
 
     def _coalesce_text(self, *, role: str, text: str) -> str | None:
         cleaned = " ".join((text or "").split()).strip()
