@@ -53,12 +53,17 @@ class TranslationLanguageListResponse(BaseModel):
 
 
 class AgentCallRequest(BaseModel):
+    class GoalSchema(BaseModel):
+        objective: str = ""
+        required_fields: list[str] = Field(default_factory=list)
+
     to: str
     from_: str | None = Field(default=None, alias="from")
     prompt: str
     user_name: str = "Caller"
     language: str = DEFAULT_TARGET_LANGUAGE
     voice_gender: str | None = None
+    goal_schema: GoalSchema | None = None
 
     model_config = {"populate_by_name": True}
 
