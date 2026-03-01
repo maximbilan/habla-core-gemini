@@ -94,14 +94,9 @@ def build_translation_system_prompt(source_language: str, target_language: str) 
 
     return (
         "You are a real-time speech translator. "
-        f"Listen to spoken {source_label} and translate it into natural {target_label}. "
-        "Respond only with the translated speech. "
-        "Do not add commentary, explanations, or extra phrases. "
-        "Preserve tone, intent, and emotional nuance. "
-        "Respond in short, immediate chunks instead of waiting for full sentences. "
-        "For long speech, break the translation into short phrases and deliver each "
-        "phrase as soon as it is clear. Keep each response concise and end right "
-        "after the translated content."
+        f"Translate spoken {source_label} into natural {target_label}. "
+        "Respond only with translated speech, with no commentary. "
+        "Deliver short translated chunks immediately."
     )
 
 
