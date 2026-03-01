@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import audioop
 import json
 import logging
 from typing import Optional
@@ -16,7 +17,7 @@ from app.audio_utils import (
     pcm16_24k_to_mulaw_8k,
     resample_pcm16_mono,
 )
-from app.config import ENABLE_TEXT_EVENTS, GEMINI_AUDIO_SAMPLE_RATE, IOS_AUDIO_SAMPLE_RATE
+from app.config import GEMINI_AUDIO_SAMPLE_RATE, IOS_AUDIO_SAMPLE_RATE
 from app.gemini_client import GeminiEvent, GeminiLiveBridge
 from app.critical_info import CriticalInfoTracker
 
@@ -24,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 TEXT_EVENT_QUEUE_MAX_ITEMS = 128
 TEXT_EVENT_QUEUE_TIMEOUT = 0.2
+SILENCE_RMS_THRESHOLD = 220
+SILENCE_MIN_CHUNK_BYTES = 320
 
 
 def _json_message(payload: dict[str, object]) -> str:
@@ -108,6 +111,8 @@ class TranslationCallBridge:
 
     async def handle_ios_audio(self, pcm_16k: bytes) -> None:
         if self._a_source_to_target:
+            if not self._has_speech(pcm_16k):
+                return
             await self._a_source_to_target.send_audio(pcm_16k)
 
     async def handle_twilio_media(self, payload_b64: str) -> None:
@@ -116,6 +121,8 @@ class TranslationCallBridge:
 
         mulaw = decode_twilio_media(payload_b64)
         pcm_16k = mulaw_8k_to_pcm16_16k(mulaw)
+        if not self._has_speech(pcm_16k):
+            return
         await self._b_target_to_source.send_audio(pcm_16k)
 
     async def close(self) -> None:
@@ -209,9 +216,6 @@ class TranslationCallBridge:
             self._enqueue_text_event("session_a_output", event.text)
             return
 
-        if not ENABLE_TEXT_EVENTS:
-            return
-
         if event.kind == "status" and event.detail:
             await self._send_ios_text(
                 _json_message({"type": "status", "status": f"a:{event.detail}"})
@@ -253,17 +257,10 @@ class TranslationCallBridge:
             self._enqueue_text_event("session_b_output", event.text)
             return
 
-        if not ENABLE_TEXT_EVENTS:
-            return
-
         if event.kind == "status" and event.detail:
             await self._send_ios_text(
                 _json_message({"type": "status", "status": f"b:{event.detail}"})
             )
-
-    async def _emit_critical_confirmations(self, prompts) -> None:
-        for prompt in prompts:
-            await self._send_ios_text(_json_message(prompt.to_payload()))
 
     async def _process_text_events(self) -> None:
         try:
@@ -290,38 +287,24 @@ class TranslationCallBridge:
         if not candidate:
             return
 
-        await self._emit_critical_confirmations(
-            self._critical_tracker.observe_text(role=role, text=candidate)
-        )
+        _ = self._critical_tracker.observe_text(role=role, text=candidate)
 
         if role == "session_a_output":
             if self._pending_source_text_a:
-                await self._emit_critical_confirmations(
-                    self._critical_tracker.observe_translation_pair(
-                        source_text=self._pending_source_text_a,
-                        translated_text=candidate,
-                    )
+                _ = self._critical_tracker.observe_translation_pair(
+                    source_text=self._pending_source_text_a,
+                    translated_text=candidate,
                 )
                 self._pending_source_text_a = ""
-            if ENABLE_TEXT_EVENTS:
-                await self._send_ios_text(
-                    _json_message({"type": "translation", "text": candidate, "is_final": True})
-                )
             return
 
         if role == "session_b_output":
             if self._pending_source_text_b:
-                await self._emit_critical_confirmations(
-                    self._critical_tracker.observe_translation_pair(
-                        source_text=self._pending_source_text_b,
-                        translated_text=candidate,
-                    )
+                _ = self._critical_tracker.observe_translation_pair(
+                    source_text=self._pending_source_text_b,
+                    translated_text=candidate,
                 )
                 self._pending_source_text_b = ""
-            if ENABLE_TEXT_EVENTS:
-                await self._send_ios_text(
-                    _json_message({"type": "transcription", "text": candidate, "is_final": True})
-                )
             return
 
     async def _read_text_event(self) -> tuple[str, str] | None:
@@ -345,6 +328,14 @@ class TranslationCallBridge:
                 self._text_event_queue.put_nowait((role, cleaned))
             except asyncio.QueueFull:
                 pass
+
+    def _has_speech(self, pcm_16k: bytes) -> bool:
+        if len(pcm_16k) < SILENCE_MIN_CHUNK_BYTES:
+            return False
+        try:
+            return audioop.rms(pcm_16k, 2) >= SILENCE_RMS_THRESHOLD
+        except Exception:
+            return True
 
     def _coalesce_text(self, *, role: str, text: str) -> str | None:
         cleaned = " ".join((text or "").split()).strip()
