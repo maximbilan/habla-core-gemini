@@ -174,7 +174,7 @@ class TranslationCallBridge:
             return
 
         if event.kind == "interrupted":
-            await self._send_twilio_clear()
+            # Keep buffered Twilio playback to avoid audible clipping when callers overlap.
             return
 
         if event.kind == "error" and event.detail:
@@ -200,12 +200,3 @@ class TranslationCallBridge:
 
         if event.kind == "error" and event.detail:
             logger.warning("[%s] Gemini session B error: %s", self.call_sid, event.detail)
-
-    async def _send_twilio_clear(self) -> None:
-        if not self.twilio_ws or not self.twilio_stream_sid:
-            return
-        message = _json_message({"event": "clear", "streamSid": self.twilio_stream_sid})
-        try:
-            await self.twilio_ws.send_text(message)
-        except Exception:
-            pass
