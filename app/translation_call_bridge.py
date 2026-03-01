@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import audioop
 import json
 import logging
 from typing import Optional
@@ -25,8 +24,6 @@ logger = logging.getLogger(__name__)
 
 TEXT_EVENT_QUEUE_MAX_ITEMS = 128
 TEXT_EVENT_QUEUE_TIMEOUT = 0.2
-SILENCE_RMS_THRESHOLD = 220
-SILENCE_MIN_CHUNK_BYTES = 320
 
 
 def _json_message(payload: dict[str, object]) -> str:
@@ -111,8 +108,6 @@ class TranslationCallBridge:
 
     async def handle_ios_audio(self, pcm_16k: bytes) -> None:
         if self._a_source_to_target:
-            if not self._has_speech(pcm_16k):
-                return
             await self._a_source_to_target.send_audio(pcm_16k)
 
     async def handle_twilio_media(self, payload_b64: str) -> None:
@@ -121,8 +116,6 @@ class TranslationCallBridge:
 
         mulaw = decode_twilio_media(payload_b64)
         pcm_16k = mulaw_8k_to_pcm16_16k(mulaw)
-        if not self._has_speech(pcm_16k):
-            return
         await self._b_target_to_source.send_audio(pcm_16k)
 
     async def close(self) -> None:
@@ -328,14 +321,6 @@ class TranslationCallBridge:
                 self._text_event_queue.put_nowait((role, cleaned))
             except asyncio.QueueFull:
                 pass
-
-    def _has_speech(self, pcm_16k: bytes) -> bool:
-        if len(pcm_16k) < SILENCE_MIN_CHUNK_BYTES:
-            return False
-        try:
-            return audioop.rms(pcm_16k, 2) >= SILENCE_RMS_THRESHOLD
-        except Exception:
-            return True
 
     def _coalesce_text(self, *, role: str, text: str) -> str | None:
         cleaned = " ".join((text or "").split()).strip()

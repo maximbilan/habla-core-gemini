@@ -30,9 +30,6 @@ except ImportError as exc:  # pragma: no cover
 
 logger = logging.getLogger(__name__)
 
-FAST_ENDPOINT_PREFIX_PADDING_MS = 40
-FAST_ENDPOINT_SILENCE_DURATION_MS = 180
-
 
 class _ReconnectSession(Exception):
     """Raised internally when the current Live session should be recreated."""
@@ -176,15 +173,6 @@ class GeminiLiveBridge:
                 self.source_language,
                 self.target_language,
             ),
-            "realtime_input_config": {
-                "automatic_activity_detection": {
-                    "disabled": False,
-                    "start_of_speech_sensitivity": "START_SENSITIVITY_HIGH",
-                    "end_of_speech_sensitivity": "END_SENSITIVITY_HIGH",
-                    "prefix_padding_ms": FAST_ENDPOINT_PREFIX_PADDING_MS,
-                    "silence_duration_ms": FAST_ENDPOINT_SILENCE_DURATION_MS,
-                }
-            },
             "speech_config": {
                 "language_code": self.target_language,
                 "voice_config": {
