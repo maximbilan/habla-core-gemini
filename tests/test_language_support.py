@@ -30,4 +30,6 @@ def test_build_translation_system_prompt_is_concise_for_fast_call_mode() -> None
     prompt = build_translation_system_prompt("en-US", "es-US").lower()
     assert "real-time speech translator" in prompt
     assert "respond only with translated speech" in prompt
+    assert "never say a language is unsupported" in prompt
+    assert "wait silently for more audio" in prompt
     assert "deliver short translated chunks immediately" in prompt
