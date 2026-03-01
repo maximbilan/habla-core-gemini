@@ -62,5 +62,5 @@ def test_receiver_loop_continues_across_turn_boundaries() -> None:
     asyncio.run(_run())
 
     assert [event.kind for event in events if event.kind == "audio"] == ["audio", "audio"]
-    assert [event.text for event in events if event.kind == "output_transcription"] == ["hello", "second"]
-
+    # Call mode is audio-only for lower latency; transcriptions are agent-mode only.
+    assert [event.text for event in events if event.kind == "output_transcription"] == []
