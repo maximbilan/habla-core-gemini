@@ -181,8 +181,6 @@ class GeminiLiveBridge:
                     }
                 },
             },
-            "input_audio_transcription": {},
-            "output_audio_transcription": {},
         }
 
         await self._emit_event(
@@ -245,20 +243,6 @@ class GeminiLiveBridge:
                     if server_content:
                         if getattr(server_content, "interrupted", False):
                             await self._emit_event(GeminiEvent(kind="interrupted"))
-
-                        input_tx = getattr(server_content, "input_transcription", None)
-                        input_text = getattr(input_tx, "text", None) if input_tx else None
-                        if input_text:
-                            await self._emit_event(
-                                GeminiEvent(kind="input_transcription", text=input_text)
-                            )
-
-                        output_tx = getattr(server_content, "output_transcription", None)
-                        output_text = getattr(output_tx, "text", None) if output_tx else None
-                        if output_text:
-                            await self._emit_event(
-                                GeminiEvent(kind="output_transcription", text=output_text)
-                            )
 
                     go_away = getattr(message, "go_away", None)
                     if go_away is not None:

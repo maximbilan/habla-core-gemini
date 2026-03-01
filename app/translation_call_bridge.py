@@ -18,12 +18,8 @@ from app.audio_utils import (
 )
 from app.config import GEMINI_AUDIO_SAMPLE_RATE, IOS_AUDIO_SAMPLE_RATE
 from app.gemini_client import GeminiEvent, GeminiLiveBridge
-from app.critical_info import CriticalInfoTracker
 
 logger = logging.getLogger(__name__)
-
-TEXT_EVENT_QUEUE_MAX_ITEMS = 128
-TEXT_EVENT_QUEUE_TIMEOUT = 0.2
 
 
 def _json_message(payload: dict[str, object]) -> str:
@@ -54,12 +50,6 @@ class TranslationCallBridge:
         self._b_target_to_source: GeminiLiveBridge | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._closed = False
-        self._critical_tracker = CriticalInfoTracker()
-        self._last_emitted_text_by_role: dict[str, str] = {}
-        self._deferred_fact_events: list[tuple[str, str]] = []
-        self._text_event_queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue(
-            maxsize=TEXT_EVENT_QUEUE_MAX_ITEMS
-        )
 
     async def start_session_a(self, ios_ws: WebSocket) -> None:
         """Start source->target session (iOS mic -> Twilio speaker)."""
@@ -74,7 +64,6 @@ class TranslationCallBridge:
             voice_name=self.voice_name,
         )
         await self._a_source_to_target.start()
-        self._tasks.append(asyncio.create_task(self._process_text_events()))
         self._tasks.append(asyncio.create_task(self._route_a_to_twilio()))
         logger.info(
             "[%s] Translation session A started (%s -> %s)",
@@ -135,13 +124,6 @@ class TranslationCallBridge:
                 except Exception:
                     pass
 
-        while not self._text_event_queue.empty():
-            role, text = self._text_event_queue.get_nowait()
-            await self._handle_text_event(role=role, text=text)
-
-        self._finalize_deferred_facts()
-        await self._emit_verified_summary()
-
     async def _route_a_to_twilio(self) -> None:
         bridge = self._a_source_to_target
         if not bridge:
@@ -196,23 +178,7 @@ class TranslationCallBridge:
             return
 
         if event.kind == "error" and event.detail:
-            await self._send_ios_text(
-                _json_message({"type": "error", "message": event.detail})
-            )
-            return
-
-        if event.kind == "input_transcription" and event.text:
-            self._enqueue_text_event("session_a_input", event.text)
-            return
-
-        if event.kind == "output_transcription" and event.text:
-            self._enqueue_text_event("session_a_output", event.text)
-            return
-
-        if event.kind == "status" and event.detail:
-            await self._send_ios_text(
-                _json_message({"type": "status", "status": f"a:{event.detail}"})
-            )
+            logger.warning("[%s] Gemini session A error: %s", self.call_sid, event.detail)
 
     async def _forward_b_event(self, event: GeminiEvent) -> None:
         if event.kind == "audio" and event.audio:
@@ -232,102 +198,8 @@ class TranslationCallBridge:
                 logger.warning("[%s] failed sending translated audio to iOS: %s", self.call_sid, exc)
             return
 
-        if event.kind == "interrupted":
-            await self._send_ios_text(_json_message({"type": "interrupted"}))
-            return
-
         if event.kind == "error" and event.detail:
-            await self._send_ios_text(
-                _json_message({"type": "error", "message": event.detail})
-            )
-            return
-
-        if event.kind == "input_transcription" and event.text:
-            self._enqueue_text_event("session_b_input", event.text)
-            return
-
-        if event.kind == "output_transcription" and event.text:
-            self._enqueue_text_event("session_b_output", event.text)
-            return
-
-        if event.kind == "status" and event.detail:
-            await self._send_ios_text(
-                _json_message({"type": "status", "status": f"b:{event.detail}"})
-            )
-
-    async def _process_text_events(self) -> None:
-        try:
-            while not self._closed or not self._text_event_queue.empty():
-                item = await self._read_text_event()
-                if item is None:
-                    continue
-                role, text = item
-                await self._handle_text_event(role=role, text=text)
-        except asyncio.CancelledError:
-            return
-        except Exception as exc:
-            logger.warning("[%s] text event worker failed: %s", self.call_sid, exc)
-
-    async def _handle_text_event(self, *, role: str, text: str) -> None:
-        candidate = self._coalesce_text(role=role, text=text)
-        if not candidate:
-            return
-
-        # Keep call mode fast: defer critical extraction until call teardown.
-        self._deferred_fact_events.append((role, candidate))
-
-    async def _read_text_event(self) -> tuple[str, str] | None:
-        try:
-            return await asyncio.wait_for(self._text_event_queue.get(), timeout=TEXT_EVENT_QUEUE_TIMEOUT)
-        except asyncio.TimeoutError:
-            return None
-
-    def _enqueue_text_event(self, role: str, text: str) -> None:
-        cleaned = " ".join((text or "").split()).strip()
-        if not cleaned:
-            return
-        try:
-            self._text_event_queue.put_nowait((role, cleaned))
-        except asyncio.QueueFull:
-            try:
-                _ = self._text_event_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-            try:
-                self._text_event_queue.put_nowait((role, cleaned))
-            except asyncio.QueueFull:
-                pass
-
-    def _coalesce_text(self, *, role: str, text: str) -> str | None:
-        cleaned = " ".join((text or "").split()).strip()
-        if not cleaned:
-            return None
-
-        previous = self._last_emitted_text_by_role.get(role, "")
-        if cleaned == previous:
-            return None
-
-        if previous and cleaned.startswith(previous):
-            growth = len(cleaned) - len(previous)
-            if growth < 12 and not cleaned.endswith((".", "!", "?")):
-                return None
-
-        self._last_emitted_text_by_role[role] = cleaned
-        return cleaned
-
-    async def _emit_verified_summary(self) -> None:
-        summary = self._critical_tracker.summary_payload()
-        facts = summary.get("facts", [])
-        if not facts:
-            return
-        await self._send_ios_text(_json_message(summary))
-
-    def _finalize_deferred_facts(self) -> None:
-        if not self._deferred_fact_events:
-            return
-        for role, text in self._deferred_fact_events:
-            _ = self._critical_tracker.observe_text(role=role, text=text)
-        self._deferred_fact_events.clear()
+            logger.warning("[%s] Gemini session B error: %s", self.call_sid, event.detail)
 
     async def _send_twilio_clear(self) -> None:
         if not self.twilio_ws or not self.twilio_stream_sid:
@@ -335,13 +207,5 @@ class TranslationCallBridge:
         message = _json_message({"event": "clear", "streamSid": self.twilio_stream_sid})
         try:
             await self.twilio_ws.send_text(message)
-        except Exception:
-            pass
-
-    async def _send_ios_text(self, message: str) -> None:
-        if not self.ios_ws:
-            return
-        try:
-            await self.ios_ws.send_text(message)
         except Exception:
             pass
