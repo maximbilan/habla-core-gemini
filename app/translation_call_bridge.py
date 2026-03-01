@@ -55,9 +55,8 @@ class TranslationCallBridge:
         self._tasks: list[asyncio.Task[None]] = []
         self._closed = False
         self._critical_tracker = CriticalInfoTracker()
-        self._pending_source_text_a = ""
-        self._pending_source_text_b = ""
         self._last_emitted_text_by_role: dict[str, str] = {}
+        self._deferred_fact_events: list[tuple[str, str]] = []
         self._text_event_queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue(
             maxsize=TEXT_EVENT_QUEUE_MAX_ITEMS
         )
@@ -140,6 +139,7 @@ class TranslationCallBridge:
             role, text = self._text_event_queue.get_nowait()
             await self._handle_text_event(role=role, text=text)
 
+        self._finalize_deferred_facts()
         await self._emit_verified_summary()
 
     async def _route_a_to_twilio(self) -> None:
@@ -269,36 +269,12 @@ class TranslationCallBridge:
             logger.warning("[%s] text event worker failed: %s", self.call_sid, exc)
 
     async def _handle_text_event(self, *, role: str, text: str) -> None:
-        if role == "session_a_input":
-            self._pending_source_text_a = text
-            return
-        if role == "session_b_input":
-            self._pending_source_text_b = text
-            return
-
         candidate = self._coalesce_text(role=role, text=text)
         if not candidate:
             return
 
-        _ = self._critical_tracker.observe_text(role=role, text=candidate)
-
-        if role == "session_a_output":
-            if self._pending_source_text_a:
-                _ = self._critical_tracker.observe_translation_pair(
-                    source_text=self._pending_source_text_a,
-                    translated_text=candidate,
-                )
-                self._pending_source_text_a = ""
-            return
-
-        if role == "session_b_output":
-            if self._pending_source_text_b:
-                _ = self._critical_tracker.observe_translation_pair(
-                    source_text=self._pending_source_text_b,
-                    translated_text=candidate,
-                )
-                self._pending_source_text_b = ""
-            return
+        # Keep call mode fast: defer critical extraction until call teardown.
+        self._deferred_fact_events.append((role, candidate))
 
     async def _read_text_event(self) -> tuple[str, str] | None:
         try:
@@ -345,6 +321,13 @@ class TranslationCallBridge:
         if not facts:
             return
         await self._send_ios_text(_json_message(summary))
+
+    def _finalize_deferred_facts(self) -> None:
+        if not self._deferred_fact_events:
+            return
+        for role, text in self._deferred_fact_events:
+            _ = self._critical_tracker.observe_text(role=role, text=text)
+        self._deferred_fact_events.clear()
 
     async def _send_twilio_clear(self) -> None:
         if not self.twilio_ws or not self.twilio_stream_sid:
