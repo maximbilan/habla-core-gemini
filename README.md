@@ -4,6 +4,9 @@ Gemini Live backend for Habla.
 
 This service keeps the same iOS contracts as `habla-core`, while using Gemini Live for model audio generation/translation.
 
+System architecture and sequence diagrams: [`architecture.md`](architecture.md)  
+Direct Agent Mode flow diagram: [`architecture.md#71-agent-mode-runtime-sequence`](architecture.md#71-agent-mode-runtime-sequence).
+
 ## Current Implementation Summary
 
 ### Live Call Mode (fast audio-first path)

@@ -105,6 +105,42 @@ Agent mode is a separate subsystem:
 - integrates `CriticalInfoTracker` for confirmations and verified facts summary
 - handles interruption by sending Twilio `clear` event to flush pending outbound audio
 
+### 7.1 Agent Mode Runtime Sequence
+
+```mermaid
+sequenceDiagram
+    participant iOS as iOS Client
+    participant API as FastAPI (app.main)
+    participant Twilio as Twilio Voice + Media Streams
+    participant Manager as AgentCallManager
+    participant Gemini as AgentGeminiSession (Gemini Live)
+    participant Transcript as TranscriptService
+    participant FactTracker as CriticalInfoTracker
+
+    iOS->>API: POST /agent/call
+    API->>Twilio: create outbound call
+    API->>Manager: agent_calls.create(call_sid, config)
+
+    Twilio->>API: POST /agent/twilio/webhook/{call_sid}
+    API-->>Twilio: TwiML Connect/Stream
+    Twilio->>API: WS /agent/twilio/media-stream/{call_sid}
+    API->>Manager: on_twilio_start(stream_sid)
+    Manager->>Gemini: _ensure_gemini_session()
+
+    Twilio->>API: media payload (mulaw 8k)
+    API->>Manager: handle_twilio_media(payload)
+    Manager->>Gemini: send_audio(pcm 16k)
+    Gemini-->>Manager: audio + transcript + status events
+    Manager-->>Twilio: agent audio (mulaw 8k)
+
+    iOS->>API: WS /agent/ws/{call_sid}
+    iOS->>API: instruction / end_conversation / end_call
+    API->>Manager: inject_instruction(...) / end_call()
+    Manager->>Transcript: add entry + async translate_to_english()
+    Manager->>FactTracker: observe_text() / observe_translation_pair()
+    Manager-->>iOS: status + agent_status + transcript + confirmations + verified summary
+```
+
 ## 8. Caller-ID Ownership Model
 
 Caller-ID routes enforce per-device isolation:
