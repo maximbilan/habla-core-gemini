@@ -1,6 +1,4 @@
-# habla-core-gemini
-
-`habla-core-gemini` is a FastAPI backend for:
+# Habla Core
 
 - real-time speech-to-speech translation over live phone calls
 - outbound AI agent phone calls with transcript and verification events
@@ -15,15 +13,15 @@ Agent runtime sequence: [`architecture.md#71-agent-mode-runtime-sequence`](archi
 
 ### Live Call Mode (audio-first path)
 
-- Full-duplex translation with two Gemini sessions per call.
+- Full-duplex translation with two Gemini sessions per call
 - iOS translation websocket uses binary audio only:
   - iOS -> backend: PCM16 mono 16 kHz
   - backend -> iOS: PCM16 mono 16 kHz
-- Bounded queues preserve low latency under backpressure.
+- Bounded queues preserve low latency under backpressure
 
 ### Agent Mode
 
-- Autonomous outbound agent calls over Twilio.
+- Autonomous outbound agent calls over Twilio
 - iOS WebSocket receives events including:
   - `status`
   - `agent_status`
@@ -31,13 +29,13 @@ Agent runtime sequence: [`architecture.md#71-agent-mode-runtime-sequence`](archi
   - `transcript_update`
   - `critical_confirmation`
   - `verified_facts_summary`
-- Supports live instruction injection and interruption/barge-in handling.
+- Supports live instruction injection and interruption/barge-in handling
 
 ### Caller ID Isolation
 
-- Caller ID verify/list/delete uses Twilio outgoing caller IDs.
-- Access is isolated per device via `X-Habla-Device-ID`.
-- Ownership state is stored in `habla-accounts` (`HABLA_ACCOUNTS_*`).
+- Caller ID verify/list/delete uses Twilio outgoing caller IDs
+- Access is isolated per device via `X-Habla-Device-ID`
+- Ownership state is stored in `habla-accounts` (`HABLA_ACCOUNTS_*`)
 
 ## API Surface
 
@@ -169,11 +167,11 @@ It forwards runtime vars/secrets for Gemini, Twilio, iOS auth, and `habla-accoun
 
 ### Public Deployment Notes
 
-- Keep `HABLA_SECRET` set outside local development.
-- Store Twilio/Gemini secrets in secret storage (for example, Secret Manager).
-- Keep `PUBLIC_URL` HTTPS and reachable by Twilio webhook/media callbacks.
-- Runtime call registries are in memory; use sticky routing/session affinity when scaling.
-- Add Twilio request-signature validation in front of callback routes if your deployment requires it.
+- Keep `HABLA_SECRET` set outside local development
+- Store Twilio/Gemini secrets in secret storage (for example, Secret Manager)
+- Keep `PUBLIC_URL` HTTPS and reachable by Twilio webhook/media callbacks
+- Runtime call registries are in memory; use sticky routing/session affinity when scaling
+- Add Twilio request-signature validation in front of callback routes if your deployment requires it
 
 ## Repository Layout
 
