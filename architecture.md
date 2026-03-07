@@ -2,46 +2,50 @@
 
 ## 1. Scope
 
-`habla-core-gemini` is the Gemini-based backend for Habla with parity endpoints for:
+`habla-core-gemini` is a Gemini-based backend that provides:
 
-- Live call translation (audio-first)
-- Agent mode orchestration
-- Caller-ID verification and device-scoped ownership
+- live phone-call translation (audio-first)
+- outbound agent-mode calling
+- caller-ID verification with per-device ownership
 
 ## 2. System Context
 
 ```mermaid
 flowchart LR
     iOS[iOS Client] <-- REST + WS --> API[FastAPI app.main]
-    API <-- Twilio Voice + Media Streams --> Twilio[(Twilio)]
-    API <-- Gemini Live --> Gemini[(Google Gemini Live)]
+    API <-- Voice + Media Streams --> Twilio[(Twilio)]
+    API <-- Live + Text Models --> Gemini[(Google Gemini)]
     API <-- Ownership API --> Accounts[habla-accounts]
 ```
 
-## 3. Process Components
+## 3. Runtime Components
 
-- `app/main.py`: REST + websocket routing
-- `app/call_manager.py`: translation call active/ended state
+- `app/main.py`: HTTP + WebSocket routing and webhook handling
+- `app/call_manager.py`: in-memory translation call state
 - `app/websocket_handler.py`: iOS translation websocket lifecycle
-- `app/translation_call_bridge.py`: two-session translation bridge
-- `app/gemini_client.py`: resilient Gemini live bridge + reconnect
-- `app/agent_manager.py`: agent lifecycle/orchestration
-- `app/agent_gemini_session.py`: agent-mode Gemini session wrapper
-- `app/caller_id_router.py` + `app/caller_id_ownership_client.py`
-- `app/request_auth.py`
+- `app/translation_call_bridge.py`: bidirectional translation bridge
+- `app/gemini_client.py`: Gemini live stream wrapper + reconnect behavior
+- `app/agent_manager.py`: agent call orchestration
+- `app/agent_gemini_session.py`: agent Gemini session handling
+- `app/agent_transcript.py`: transcript store + optional translation-to-English
+- `app/critical_info.py`: critical fact detection + confirmation prompts
+- `app/caller_id_router.py`: caller-ID endpoints
+- `app/caller_id_ownership_client.py`: ownership service integration
+- `app/twilio_client.py`: Twilio call + TwiML helpers
+- `app/request_auth.py`: request and websocket auth checks
 
 ## 4. Live Call Translation Design
 
 ### 4.1 Two-session topology
 
-For each translation call:
+Each translation call runs two Gemini live sessions:
 
-- Session A: iOS source speech -> callee target speech
-- Session B: Twilio callee speech -> iOS source speech
+- Session A: iOS speaker -> callee language/audio
+- Session B: callee speaker -> iOS language/audio
 
-`TranslationCallBridge` manages both simultaneously.
+`TranslationCallBridge` coordinates both sessions concurrently.
 
-### 4.2 Transport and conversion path
+### 4.2 Audio transport and conversion
 
 ```mermaid
 sequenceDiagram
@@ -52,58 +56,58 @@ sequenceDiagram
     participant Twilio
 
     iOS->>Core: WS /ws/{call_sid} PCM16@16k
-    Core->>GmA: realtime audio input
-    GmA-->>Core: audio output
+    Core->>GmA: live audio input
+    GmA-->>Core: translated audio output
     Core->>Twilio: mulaw@8k media payload
 
     Twilio-->>Core: /twilio/media-stream/{call_sid} mulaw@8k
     Core->>GmB: PCM16@16k input
-    GmB-->>Core: audio output
+    GmB-->>Core: translated audio output
     Core-->>iOS: PCM16@16k
 ```
 
-### 4.3 Low-latency mode behavior
+### 4.3 Low-latency behavior
 
-Translation call mode is intentionally audio-first:
+Translation mode is intentionally audio-first:
 
-- Binary audio in/out on iOS translation WS path
-- No dependency on text transcription events for call mode UX
-- Bounded output queues with drop-oldest policy to cap lag
+- binary audio on iOS translation WebSocket path
+- bounded queues with drop-oldest policy under backpressure
+- no dependency on transcript events for translation call UX
 
-## 5. Translation Lifecycle
+## 5. Translation Call Lifecycle
 
-1. `POST /call` validates language/gender and initiates Twilio outbound call.
-2. `CallManager.create_call` allocates in-memory `CallState`.
-3. iOS connects `WS /ws/{call_sid}`; bridge starts session A.
-4. Twilio hits webhook and opens `WS /twilio/media-stream/{call_sid}`; bridge starts session B.
-5. Bidirectional audio continues until disconnect/hangup.
-6. `cleanup_call` closes sessions/sockets and stores ended snapshot.
+1. `POST /call` validates input and creates Twilio outbound call.
+2. `CallManager.create_call` stores in-memory `CallState`.
+3. iOS opens `WS /ws/{call_sid}` and session A starts.
+4. Twilio calls webhook and opens `WS /twilio/media-stream/{call_sid}`; session B starts.
+5. Audio flows bidirectionally until hangup/disconnect.
+6. `cleanup_call` closes sessions/sockets and keeps an ended snapshot for status lookups.
 
 `CallManager` keeps:
 
-- `_active_calls`: live state
-- `_ended_calls`: recent terminal snapshots for status lookups after cleanup
+- `_active_calls`: active state
+- `_ended_calls`: terminal snapshots after cleanup
 
-## 6. Gemini Live Resilience
+## 6. Gemini Resilience
 
-`GeminiLiveBridge` includes reconnect logic:
+`GeminiLiveBridge` includes:
 
-- max reconnect attempts (`MAX_GEMINI_RECONNECT_ATTEMPTS`)
-- linear backoff (`GEMINI_RECONNECT_BACKOFF_SECONDS * attempt`)
-- graceful close handling for API close codes
-- bounded audio ingress queue (`AUDIO_QUEUE_MAX_CHUNKS`)
+- reconnect attempts (`MAX_GEMINI_RECONNECT_ATTEMPTS`)
+- linear reconnect backoff (`GEMINI_RECONNECT_BACKOFF_SECONDS * attempt`)
+- graceful close handling
+- bounded ingress queue (`AUDIO_QUEUE_MAX_CHUNKS`)
 
-Under backpressure, oldest audio chunks are dropped to preserve recency/latency.
+When overloaded, oldest audio chunks are dropped to preserve recency.
 
 ## 7. Agent Mode Architecture
 
-Agent mode is a separate subsystem:
+Agent mode is isolated from translation mode:
 
-- `AgentCallManager` orchestrates Twilio + Gemini session + iOS control channel
-- supports injected instructions and explicit end-conversation command
-- emits transcript stream and quality/safety signals to iOS
-- integrates `CriticalInfoTracker` for confirmations and verified facts summary
-- handles interruption by sending Twilio `clear` event to flush pending outbound audio
+- `AgentCallManager` owns Twilio + Gemini + iOS control channel per call
+- supports dynamic instruction injection and explicit end controls
+- emits `status`, `agent_status`, `transcript`, `transcript_update`, and fact signals to iOS
+- uses `TranscriptService` and `CriticalInfoTracker`
+- handles interruption by clearing pending Twilio outbound audio
 
 ### 7.1 Agent Mode Runtime Sequence
 
@@ -125,7 +129,7 @@ sequenceDiagram
     API-->>Twilio: TwiML Connect/Stream
     Twilio->>API: WS /agent/twilio/media-stream/{call_sid}
     API->>Manager: on_twilio_start(stream_sid)
-    Manager->>Gemini: _ensure_gemini_session()
+    Manager->>Gemini: ensure session
 
     Twilio->>API: media payload (mulaw 8k)
     API->>Manager: handle_twilio_media(payload)
@@ -136,51 +140,55 @@ sequenceDiagram
     iOS->>API: WS /agent/ws/{call_sid}
     iOS->>API: instruction / end_conversation / end_call
     API->>Manager: inject_instruction(...) / end_call()
-    Manager->>Transcript: add entry + async translate_to_english()
+    Manager->>Transcript: add entry + translate_to_english()
     Manager->>FactTracker: observe_text() / observe_translation_pair()
-    Manager-->>iOS: status + agent_status + transcript + confirmations + verified summary
+    Manager-->>iOS: status + agent_status + transcript + transcript_update + confirmations + verified summary
 ```
 
 ## 8. Caller-ID Ownership Model
 
-Caller-ID routes enforce per-device isolation:
+Caller-ID routes enforce per-device access:
 
-- verify/start and verify/status claim SID for device
-- list filters caller-ids by claimed SID set
-- delete requires ownership and removes claim record
+- verify/start and verify/status claim SID ownership
+- list returns only SIDs claimed by device
+- delete requires ownership and removes claim
 
-Ownership source of truth is `habla-accounts`.
+Source of truth for ownership is `habla-accounts`.
 
 ## 9. Security Model
 
-### 9.1 iOS auth
+### 9.1 iOS route auth
 
 If `HABLA_SECRET` is set:
 
 - iOS REST + websocket routes require `Authorization`
-- expected token: `HMAC_SHA256(HABLA_SECRET, HABLA_APP_BUNDLE_ID)`
+- token is HMAC SHA-256 over `HABLA_APP_BUNDLE_ID`
+- raw token and `Bearer <token>` formats are accepted
 
 ### 9.2 Device-scoped operations
 
-Caller-id routes require `X-Habla-Device-ID` for ownership checks.
+Caller-ID operations require `X-Habla-Device-ID`.
+
+### 9.3 Twilio callback trust boundary
+
+Twilio callback endpoints are intentionally left outside Habla header auth.
+Twilio request-signature validation is not currently enforced in `app/main.py`.
 
 ## 10. Deployment Architecture (Cloud Run)
 
 Primary deployment path:
 
 - `deploy.sh` for manual deployment
-- `.github/workflows/deploy-main.yml` for CI deploy on `main`
+- `.github/workflows/deploy-main.yml` for CI deployment from `main`
 
-CI uses:
+Deployment model:
 
 - GitHub OIDC + Workload Identity Federation
-- Cloud Build / Cloud Run deployment
-- runtime env + Secret Manager bindings
+- Cloud Build -> Cloud Run
+- runtime env vars + optional secret bindings
 
-Process state is in-memory; cold restarts terminate active call registries.
+## 11. Operational Constraints
 
-## 11. Operational Considerations
-
-- Stateless horizontal scaling is constrained by in-memory call ownership.
-- Twilio media websocket for a call must reach the instance holding that call state.
-- Live-call performance mostly depends on model turn latency; queue bounds prevent runaway buffering.
+- Call state is in memory; process restarts end active call registries.
+- Horizontal scaling requires sticky routing/session affinity to avoid call-state splits.
+- Twilio media websocket for a call must land on the instance that owns that call state.
