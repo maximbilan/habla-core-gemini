@@ -81,7 +81,6 @@ GEMINI_RECONNECT_BACKOFF_SECONDS = _env_float("GEMINI_RECONNECT_BACKOFF_SECONDS"
 # Keep call-mode latency bounded under load by limiting buffered input audio.
 # At 16 kHz mono PCM this default keeps <1s of queued audio.
 AUDIO_QUEUE_MAX_CHUNKS = _env_int("AUDIO_QUEUE_MAX_CHUNKS", 32)
-ENABLE_TEXT_EVENTS = _env_bool("ENABLE_TEXT_EVENTS", True)
 AGENT_AUTO_END_DELAY_SECONDS = _env_float("AGENT_AUTO_END_DELAY_SECONDS", 2.7)
 AGENT_TRANSCRIPT_DEDUPE_SECONDS = _env_float("AGENT_TRANSCRIPT_DEDUPE_SECONDS", 20.0)
 

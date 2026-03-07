@@ -6,9 +6,12 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from fastapi import WebSocket
+
+if TYPE_CHECKING:
+    from app.translation_call_bridge import TranslationCallBridge
 
 
 class CallStatus(str, Enum):
@@ -30,9 +33,8 @@ class CallState:
     ios_ws: Optional[WebSocket] = None
     twilio_ws: Optional[WebSocket] = None
     twilio_stream_sid: str | None = None
-    bridge: Optional["TranslationCallBridge"] = None
+    bridge: Optional[TranslationCallBridge] = None
 
-    created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     cleanup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -104,7 +106,7 @@ class CallManager:
         state.ios_ws = ws
         state.updated_at = time.time()
 
-    def attach_bridge(self, call_sid: str, bridge: "TranslationCallBridge") -> None:
+    def attach_bridge(self, call_sid: str, bridge: TranslationCallBridge) -> None:
         state = self.get_call(call_sid)
         if not state:
             return

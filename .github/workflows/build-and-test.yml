@@ -25,7 +25,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest httpx
+          pip install -r requirements-dev.txt
+
+      - name: Static analysis
+        run: |
+          ruff check app tests
+          vulture --config pyproject.toml
 
       - name: Build (syntax check)
         run: python -m compileall app

@@ -117,7 +117,9 @@ uvicorn app.main:app --host 0.0.0.0 --port 8080 --reload
 
 ```bash
 python -m compileall app
-pytest -q
+PYTHONPATH=. pytest -q
+ruff check app tests
+vulture --config pyproject.toml
 ```
 
 ## Deployment (Cloud Run)
