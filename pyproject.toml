@@ -1,0 +1,5 @@
+[tool.vulture]
+paths = ["app", "tests"]
+min_confidence = 60
+ignore_decorators = ["@app.*", "@router.*"]
+ignore_names = ["model_config", "note", "default_*", "supported_languages"]
