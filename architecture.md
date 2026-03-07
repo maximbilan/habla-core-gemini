@@ -1,8 +1,6 @@
-# habla-core-gemini Architecture
+# Architecture
 
 ## 1. Scope
-
-`habla-core-gemini` is a Gemini-based backend that provides:
 
 - live phone-call translation (audio-first)
 - outbound agent-mode calling
@@ -76,12 +74,12 @@ Translation mode is intentionally audio-first:
 
 ## 5. Translation Call Lifecycle
 
-1. `POST /call` validates input and creates Twilio outbound call.
-2. `CallManager.create_call` stores in-memory `CallState`.
-3. iOS opens `WS /ws/{call_sid}` and session A starts.
-4. Twilio calls webhook and opens `WS /twilio/media-stream/{call_sid}`; session B starts.
-5. Audio flows bidirectionally until hangup/disconnect.
-6. `cleanup_call` closes sessions/sockets and keeps an ended snapshot for status lookups.
+1. `POST /call` validates input and creates Twilio outbound call
+2. `CallManager.create_call` stores in-memory `CallState`
+3. iOS opens `WS /ws/{call_sid}` and session A starts
+4. Twilio calls webhook and opens `WS /twilio/media-stream/{call_sid}`; session B starts
+5. Audio flows bidirectionally until hangup/disconnect
+6. `cleanup_call` closes sessions/sockets and keeps an ended snapshot for status lookups
 
 `CallManager` keeps:
 
