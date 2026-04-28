@@ -96,15 +96,15 @@ def resolve_gemini_live_model() -> str:
     if using_vertex_ai():
         # Vertex Live currently expects gemini-live-* model names.
         if not configured:
-            return "gemini-live-2.5-flash-native-audio"
+            return "gemini-3.1-flash-live-preview"
         if configured.startswith("projects/"):
             return configured
         if configured.startswith("gemini-live-"):
             return configured
         if configured.startswith("gemini-2.5-flash-native-audio-preview"):
-            return "gemini-live-2.5-flash-native-audio"
+            return "gemini-3.1-flash-live-preview"
         if configured == "gemini-2.5-flash-native-audio":
-            return "gemini-live-2.5-flash-native-audio"
+            return "gemini-3.1-flash-live-preview"
         return configured
 
     if configured:
